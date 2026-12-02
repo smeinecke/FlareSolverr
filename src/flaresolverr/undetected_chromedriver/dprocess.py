@@ -19,7 +19,7 @@ DETACHED_PROCESS = 0x00000008
 REGISTERED = []
 
 
-def start_detached(executable, *args):
+def start_detached(executable, *args, env=None):
     """
     Starts a fully independent subprocess (with no parent)
     :param executable: executable
@@ -34,7 +34,7 @@ def start_detached(executable, *args):
     process = multiprocessing.Process(
         target=_start_detached,
         args=(executable, *args),
-        kwargs={"writer": writer},
+        kwargs={"writer": writer, "env": env},
         daemon=True,
     )
     process.start()
@@ -50,7 +50,7 @@ def start_detached(executable, *args):
     return pid
 
 
-def _start_detached(executable, *args, writer=None):
+def _start_detached(executable, *args, writer=None, env=None):
     # configure launch
     kwargs = {}
     if platform.system() == "Windows":
@@ -60,6 +60,8 @@ def _start_detached(executable, *args, writer=None):
         kwargs.update(preexec_fn=os.setsid)
     else:  # Python 3.2+ and Unix
         kwargs.update(start_new_session=True)
+    if env is not None:
+        kwargs.update(env=env)
 
     # run
     p = Popen([executable, *args], stdin=PIPE, stdout=PIPE, stderr=PIPE, **kwargs)

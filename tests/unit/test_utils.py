@@ -746,3 +746,124 @@ def test_park_session_swallows_driver_errors(caplog):
     driver.get.side_effect = Exception("driver gone")
     service._park_session(driver, "sess-1")
     assert "Could not park persistent session" in caplog.text
+
+
+def test_build_chrome_env_removes_pyinstaller_library_path(monkeypatch):
+    """Frozen Linux builds must not leak the bundle library path into Chrome."""
+    monkeypatch.setattr(utils.sys, "frozen", True, raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/pyinstaller-bundle")
+    monkeypatch.delenv("LD_LIBRARY_PATH_ORIG", raising=False)
+
+    env = utils._build_chrome_env()
+
+    assert "LD_LIBRARY_PATH" not in env
+
+
+def test_build_chrome_env_restores_original_library_path(monkeypatch):
+    monkeypatch.setattr(utils.sys, "frozen", True, raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/pyinstaller-bundle")
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/system/lib:/usr/lib")
+
+    env = utils._build_chrome_env()
+
+    assert env["LD_LIBRARY_PATH"] == "/system/lib:/usr/lib"
+
+
+def test_build_chrome_env_keeps_library_path_when_not_frozen(monkeypatch):
+    monkeypatch.delattr(utils.sys, "frozen", raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/custom-library-path")
+
+    env = utils._build_chrome_env()
+
+    assert env["LD_LIBRARY_PATH"] == "/tmp/custom-library-path"
+
+
+def test_get_chrome_complete_version_uses_sanitized_environment(monkeypatch):
+    """The version probe must use the same clean environment as browser startup."""
+    calls = []
+
+    class Result:
+        stdout = "Chromium 148.0.7778.215 test-build\n"
+
+    def fake_run(*args, **kwargs):
+        calls.append((args, kwargs))
+        return Result()
+
+    monkeypatch.setattr(utils, "get_chrome_exe_path", lambda: "/fake/chrome")
+    monkeypatch.setattr(utils, "_build_chrome_env", lambda: {"LD_LIBRARY_PATH": "/clean"})
+    monkeypatch.setattr(utils.subprocess, "run", fake_run)
+
+    assert utils._get_chrome_complete_version() == "Chromium 148.0.7778.215 test-build\n"
+    assert calls[0][0][0] == ["/fake/chrome", "--version"]
+    assert calls[0][1]["env"] == {"LD_LIBRARY_PATH": "/clean"}
+    assert calls[0][1]["check"] is True
+    assert calls[0][1]["capture_output"] is True
+    assert calls[0][1]["text"] is True
+
+
+def test_get_webdriver_stock_backend_passes_browser_env(monkeypatch):
+    """The stock undetected-chromedriver path forwards the sanitized env."""
+    captured = {}
+    options = MagicMock()
+    options.arguments = []
+    options.binary_location = ""
+    driver = MagicMock()
+
+    def fake_uc_chrome(**kwargs):
+        captured.update(kwargs)
+        return driver
+
+    monkeypatch.setattr(utils, "_is_custom_chromium", lambda: False)
+    monkeypatch.setattr(utils, "_build_chrome_options", lambda *_args, **_kwargs: options)
+    monkeypatch.setattr(utils, "_configure_headless", lambda: False)
+    monkeypatch.setattr(utils, "_resolve_driver_paths", lambda: ("/fake/chromedriver", 148))
+    monkeypatch.setattr(utils, "get_chrome_exe_path", lambda: "/fake/chrome")
+    monkeypatch.setattr(utils, "_build_chrome_env", lambda: {"LD_LIBRARY_PATH": "/clean"})
+    monkeypatch.setattr(utils.uc, "Chrome", fake_uc_chrome)
+    monkeypatch.setattr(utils, "_maybe_normalize_user_agent", lambda *_args: None)
+    monkeypatch.setattr(utils, "_maybe_apply_stealth", lambda *_args: None)
+
+    assert utils.get_webdriver() is driver
+    assert captured["browser_env"] == {"LD_LIBRARY_PATH": "/clean"}
+
+
+def test_get_webdriver_custom_backend_passes_env_to_chromedriver_service(monkeypatch):
+    """The custom-Chromium chromedriver service also gets the sanitized env."""
+    options = MagicMock()
+    options.arguments = []
+    options.binary_location = ""
+    driver = MagicMock()
+    service_kwargs = {}
+    popen_kwargs = {}
+
+    class FakeProcess:
+        pid = 12345
+
+        def poll(self):
+            return None
+
+    def fake_popen(*args, **kwargs):
+        popen_kwargs.update(kwargs)
+        return FakeProcess()
+
+    def fake_service(*args, **kwargs):
+        service_kwargs.update(kwargs)
+        return MagicMock()
+
+    monkeypatch.setattr(utils, "_is_custom_chromium", lambda: True)
+    monkeypatch.setattr(utils, "_build_chrome_options", lambda *_args, **_kwargs: options)
+    monkeypatch.setattr(utils, "_configure_headless", lambda: False)
+    monkeypatch.setattr(utils, "_resolve_driver_paths", lambda: ("/fake/chromedriver", 148))
+    monkeypatch.setattr(utils, "get_chrome_exe_path", lambda: "/fake/chrome")
+    monkeypatch.setattr(utils, "_find_free_port", lambda: 9999)
+    monkeypatch.setattr(utils, "_wait_for_debug_port", lambda *_args: None)
+    monkeypatch.setattr(utils, "_build_chrome_env", lambda: {"LD_LIBRARY_PATH": "/clean"})
+    monkeypatch.setattr(utils.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(utils, "ChromeService", fake_service)
+    monkeypatch.setattr(utils.webdriver, "Chrome", lambda **_kwargs: driver)
+    monkeypatch.setattr(utils, "_maybe_normalize_user_agent", lambda *_args: None)
+    monkeypatch.setattr(utils, "_maybe_apply_stealth", lambda *_args: None)
+
+    assert utils.get_webdriver() is driver
+    assert popen_kwargs["env"] == {"LD_LIBRARY_PATH": "/clean"}
+    assert service_kwargs["env"] == {"LD_LIBRARY_PATH": "/clean"}

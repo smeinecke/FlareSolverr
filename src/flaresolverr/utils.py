@@ -11,6 +11,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -936,13 +937,27 @@ def _save_patched_driver(driver: WebDriver, driver_exe_path: str | None) -> None
 
 
 def _build_chrome_env() -> dict[str, str]:
-    """Build environment for the Chrome subprocess.
+    """Build an environment for external Chrome/Chromium processes.
 
     Accept-Language is controlled via CDP Emulation.setUserAgentOverride
     (acceptLanguage parameter), so no locale manipulation is needed here.
-    We simply inherit the parent environment unchanged.
+
+    PyInstaller rewrites LD_LIBRARY_PATH so the frozen application prefers its
+    bundled libraries. That is correct for FlareSolverr itself, but external
+    executables such as Chrome and chromedriver must not inherit it: they can
+    otherwise load incompatible bundled NSS libraries. Restore the original
+    search path when the bootloader preserved one, otherwise remove the override.
     """
-    return os.environ.copy()
+    environment = os.environ.copy()
+    if not (sys.platform.startswith("linux") and getattr(sys, "frozen", False)):
+        return environment
+
+    original_library_path = environment.get("LD_LIBRARY_PATH_ORIG")
+    if original_library_path is None:
+        environment.pop("LD_LIBRARY_PATH", None)
+    else:
+        environment["LD_LIBRARY_PATH"] = original_library_path
+    return environment
 
 
 def _find_free_port() -> int:
@@ -1491,6 +1506,7 @@ def get_webdriver(
         windows_headless = _configure_headless()
         driver_exe_path, version_main = _resolve_driver_paths()
         browser_executable_path = get_chrome_exe_path()
+        browser_env = _build_chrome_env()
         custom_chromium = _is_custom_chromium()
 
         if browser_executable_path:
@@ -1524,7 +1540,7 @@ def get_webdriver(
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                env=_build_chrome_env(),
+                env=browser_env,
                 start_new_session=True,
                 preexec_fn=preexec,  # noqa: PLW1509
             )
@@ -1544,9 +1560,9 @@ def get_webdriver(
             if logging_prefs:
                 opts.set_capability("goog:loggingPrefs", logging_prefs)
             if driver_exe_path:
-                service = ChromeService(executable_path=driver_exe_path)
+                service = ChromeService(executable_path=driver_exe_path, env=browser_env)
             else:
-                service = ChromeService()
+                service = ChromeService(env=browser_env)
                 logger.warning("Custom chromium chromedriver not found at expected path, using system chromedriver.")
             driver = webdriver.Chrome(options=opts, service=service)
             driver._flaresolverr_launch_args = list(cmd)  # type: ignore[attr-defined]
@@ -1589,6 +1605,7 @@ def get_webdriver(
                 version_main=version_main,
                 windows_headless=windows_headless,
                 headless=get_config_headless(),
+                browser_env=browser_env,
             )
             driver._flaresolverr_launch_args = list(options.arguments)  # type: ignore[attr-defined]
             driver._proxy_ext_dir = proxy_ext_dir  # type: ignore[attr-defined]
@@ -1675,10 +1692,14 @@ def _get_chrome_complete_version() -> str:
         chrome_path = get_chrome_exe_path()
         if chrome_path is None:
             return ""
-        process = os.popen(f'"{chrome_path}" --version')
-        complete_version = process.read()
-        process.close()
-        return complete_version
+        process = subprocess.run(
+            [chrome_path, "--version"],
+            capture_output=True,
+            check=True,
+            env=_build_chrome_env(),
+            text=True,
+        )
+        return process.stdout
 
 
 def get_chrome_major_version() -> str:
