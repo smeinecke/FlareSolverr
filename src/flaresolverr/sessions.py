@@ -148,13 +148,13 @@ class Session:
         self.proxy = proxy
 
     def lifetime(self) -> timedelta:
-        return datetime.now() - self.created_at  # noqa: DTZ005
+        return datetime.now() - self.created_at
 
     def idle_time(self) -> timedelta:
-        return datetime.now() - self.last_used_at  # noqa: DTZ005
+        return datetime.now() - self.last_used_at
 
     def touch(self) -> None:
-        self.last_used_at = datetime.now()  # noqa: DTZ005
+        self.last_used_at = datetime.now()
 
     def is_expired(self) -> bool:
         if self.max_runtime is not None and self.lifetime() > self.max_runtime:
@@ -302,7 +302,7 @@ class SessionsStorage:
                 except Exception:
                     logger.exception("Failed to quit driver after setup failure")
                 raise
-            created_at = datetime.now()  # noqa: DTZ005
+            created_at = datetime.now()
             effective_enabled_services = enabled_services if enabled_services is not None else ["cloudflare"]
             effective_max_runtime = max_runtime if max_runtime is not None else utils.get_config_session_max_runtime()
             effective_idle_timeout = idle_timeout if idle_timeout is not None else utils.get_config_session_idle_timeout()
