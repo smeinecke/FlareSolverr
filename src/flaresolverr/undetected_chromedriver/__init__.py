@@ -156,6 +156,7 @@ class Chrome(selenium.webdriver.chrome.webdriver.WebDriver):
         no_sandbox=True,
         windows_headless=False,
         user_multi_procs: bool = False,
+        browser_env=None,
         **kw,
     ):
         """
@@ -305,11 +306,11 @@ class Chrome(selenium.webdriver.chrome.webdriver.WebDriver):
         self.options = options
         if not desired_capabilities:
             desired_capabilities = options.to_capabilities()
-        self.browser_pid = self._start_browser_process(options, use_subprocess, windows_headless)
+        self.browser_pid = self._start_browser_process(options, use_subprocess, windows_headless, browser_env=browser_env)
 
         if not self.patcher:
             raise RuntimeError("Patcher not initialized")
-        service = selenium.webdriver.chromium.service.ChromiumService(self.patcher.executable_path)
+        service = selenium.webdriver.chromium.service.ChromiumService(self.patcher.executable_path, env=browser_env)
 
         super().__init__(
             service=service,  # type: ignore[arg-type]
@@ -500,9 +501,9 @@ class Chrome(selenium.webdriver.chrome.webdriver.WebDriver):
         except Exception:
             logger.debug("did not find a bad exit_type flag ")
 
-    def _start_browser_process(self, options, use_subprocess, windows_headless):
+    def _start_browser_process(self, options, use_subprocess, windows_headless, browser_env=None):
         if not use_subprocess and not windows_headless:
-            return start_detached(options.binary_location, *options.arguments)
+            return start_detached(options.binary_location, *options.arguments, env=browser_env)
 
         startupinfo = None
         if os.name == "nt" and windows_headless:
@@ -516,6 +517,7 @@ class Chrome(selenium.webdriver.chrome.webdriver.WebDriver):
             stderr=subprocess.PIPE,
             close_fds=IS_POSIX,
             startupinfo=startupinfo,
+            env=browser_env,
         )
         return browser.pid
 
