@@ -51,6 +51,61 @@ def _setup_patched_binary(patcher: Patcher, fake_chromedriver: Path) -> None:
     patcher.patch_exe()
 
 
+def test_auto_does_not_skip_patch_for_unrelated_opt_marker(monkeypatch, tmp_path):
+    """A host-level /opt/chromium sentinel must not skip stock driver patching."""
+    real_exists = os.path.exists
+    monkeypatch.setattr(
+        os.path,
+        "exists",
+        lambda p: True if p == _STEALTH_MARKER else real_exists(p),
+    )
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    fake = _make_fake_chromedriver(tmp_path)
+    patcher = _make_patcher(str(data_dir), executable_path=str(fake))
+
+    patcher.auto()
+    assert patcher.is_binary_patched(str(fake))
+
+
+def test_auto_skips_patch_for_adjacent_custom_driver_marker(monkeypatch, tmp_path):
+    """A sentinel next to the actual driver still identifies a custom build."""
+    _hide_stealth_marker(monkeypatch)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    driver_dir = tmp_path / "custom-driver"
+    driver_dir.mkdir()
+    fake = _make_fake_chromedriver(driver_dir)
+    (driver_dir / ".stealth-patched").write_text("")
+    patcher = _make_patcher(str(data_dir), executable_path=str(fake))
+
+    assert patcher.auto() is True
+    assert not patcher.is_binary_patched(str(fake))
+
+
+def test_auto_skips_patch_for_configured_custom_browser_marker(monkeypatch, tmp_path):
+    """Docker's copied /app/chromedriver is tied back to CHROME_EXE_PATH."""
+    _hide_stealth_marker(monkeypatch)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    driver_dir = tmp_path / "app-driver"
+    driver_dir.mkdir()
+    fake = _make_fake_chromedriver(driver_dir)
+    browser_dir = tmp_path / "browser"
+    browser_dir.mkdir()
+    browser = browser_dir / "chrome"
+    browser.write_text("")
+    (browser_dir / ".stealth-patched").write_text("")
+    monkeypatch.setenv("CHROME_EXE_PATH", str(browser))
+    patcher = _make_patcher(str(data_dir), executable_path=str(fake))
+
+    assert patcher.auto() is True
+    assert not patcher.is_binary_patched(str(fake))
+
+
 def test_del_does_not_delete_binary(monkeypatch, tmp_path):
     """Patcher.__del__ must not delete the patched binary on any platform.
 

@@ -87,6 +87,64 @@ def test_is_binary_content_type(content_type, expected):
     assert utils.is_binary_content_type(content_type) is expected
 
 
+def test_custom_chromium_detection_ignores_unrelated_opt_marker(monkeypatch, tmp_path) -> None:
+    """A host-level /opt/chromium sentinel must not reclassify a stock browser."""
+    monkeypatch.delenv("FLARESOLVERR_CUSTOM_CHROMIUM", raising=False)
+    monkeypatch.setattr(utils, "_CUSTOM_CHROMIUM", None)
+    monkeypatch.setattr(utils.platform, "machine", lambda: "x86_64")
+
+    chrome = tmp_path / "stock-chrome" / "chrome"
+    chrome.parent.mkdir()
+    chrome.write_text("")
+    monkeypatch.setattr(utils, "get_chrome_exe_path", lambda: str(chrome))
+
+    real_exists = os.path.exists
+
+    def fake_exists(path):
+        if path == "/opt/chromium/.stealth-patched":
+            return True
+        return real_exists(path)
+
+    monkeypatch.setattr(os.path, "exists", fake_exists)
+
+    assert utils._is_custom_chromium() is False
+
+
+def test_custom_chromium_detection_accepts_adjacent_marker(monkeypatch, tmp_path) -> None:
+    """The sentinel next to the actual browser remains authoritative."""
+    monkeypatch.delenv("FLARESOLVERR_CUSTOM_CHROMIUM", raising=False)
+    monkeypatch.setattr(utils, "_CUSTOM_CHROMIUM", None)
+    monkeypatch.setattr(utils.platform, "machine", lambda: "x86_64")
+
+    chrome = tmp_path / "custom-chrome" / "chrome"
+    chrome.parent.mkdir()
+    chrome.write_text("")
+    (chrome.parent / ".stealth-patched").write_text("")
+    monkeypatch.setattr(utils, "get_chrome_exe_path", lambda: str(chrome))
+
+    assert utils._is_custom_chromium() is True
+
+
+def test_custom_chromium_manifest_ignores_unrelated_opt_manifest(monkeypatch, tmp_path) -> None:
+    """A stale host manifest must not gate flags for a different browser."""
+    chrome = tmp_path / "stock-chrome" / "chrome"
+    chrome.parent.mkdir()
+    chrome.write_text("")
+    monkeypatch.setattr(utils, "get_chrome_exe_path", lambda: str(chrome))
+    monkeypatch.setattr(utils, "_CUSTOM_CHROMIUM_MANIFEST", None)
+
+    real_open = open
+
+    def fake_open(path, *args, **kwargs):
+        if path == "/opt/chromium/.stealth-manifest.json":
+            raise AssertionError("unrelated /opt/chromium manifest was read")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", fake_open)
+
+    assert utils._get_custom_chromium_manifest() == {}
+
+
 def _make_ack_driver(ext_id: str = "abc123") -> MagicMock:
     """Return a MagicMock driver that simulates extension-page ACK polling."""
     driver = MagicMock()
