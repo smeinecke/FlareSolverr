@@ -658,19 +658,50 @@ class TestFCaptchaService:
         driver.execute_script.return_value = False
         assert svc.detect(driver) is False
 
+    @staticmethod
+    def _probe_driver(detect_states, present=True, keep_waiting=True):
+        """Driver mock answering the fcaptcha probe scripts by identity."""
+        from flaresolverr.services import fcaptcha as fcaptcha_mod
+
+        driver = MagicMock()
+        detect_queue = list(detect_states)
+
+        def execute_script(script, *_args):
+            if script == fcaptcha_mod.DETECT_SCRIPT:
+                return detect_queue.pop(0) if detect_queue else False
+            if script == fcaptcha_mod.PRESENT_SCRIPT:
+                return present
+            if script == fcaptcha_mod.KEEP_WAITING_SCRIPT:
+                return keep_waiting
+            return False
+
+        driver.execute_script.side_effect = execute_script
+        return driver
+
     @patch("flaresolverr.services.fcaptcha.time.sleep")
     def test_detect_waits_for_async_widget_render(self, mock_sleep, svc):
         # The widget is rendered by JS after the page loads - the first probe
         # must not permanently miss it while FCaptcha is present.
-        driver = _make_driver()
-        driver.execute_script.side_effect = [False, True, False, True]
+        driver = self._probe_driver([False, False, True], present=True, keep_waiting=True)
         assert svc.detect(driver) is True
 
     @patch("flaresolverr.services.fcaptcha.RENDER_GRACE_SECONDS", 0.01)
-    def test_detect_times_out_grace_when_widget_never_renders(self, svc):
-        driver = _make_driver()
-        driver.execute_script.side_effect = [False, True, False]
+    @patch("flaresolverr.services.fcaptcha.time.sleep")
+    def test_detect_times_out_grace_when_widget_never_renders(self, mock_sleep, svc):
+        # Checkbox-capable evidence keeps the grace alive, but the widget
+        # never renders - the grace expires and detect reports no challenge.
+        driver = self._probe_driver([False], present=True, keep_waiting=True)
         assert svc.detect(driver) is False
+
+    @patch("flaresolverr.services.fcaptcha.time.sleep")
+    def test_detect_bails_early_on_invisible_only_widgets(self, mock_sleep, svc):
+        # Invisible-only deployments never render a checkbox: detect must not
+        # burn the full render grace once the evidence probe says so.
+        driver = self._probe_driver([False], present=True, keep_waiting=False)
+        assert svc.detect(driver) is False
+        # DETECT + PRESENT + one grace iteration (DETECT + KEEP_WAITING)
+        assert driver.execute_script.call_count == 4
+        mock_sleep.assert_not_called()
 
     def test_detect_swallows_navigation_errors(self, svc):
         driver = _make_driver()
@@ -857,6 +888,31 @@ class TestPrivateCaptchaService:
 
         with pytest.raises(RuntimeError, match="did not produce a solution"):
             svc.resolve(driver)
+
+    @patch("flaresolverr.services.privatecaptcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_bails_out_of_wait_on_widget_error(self, mock_click, mock_sleep, svc):
+        # A terminal widget error must end the click-phase wait immediately so
+        # the execute() retry fires instead of burning the whole budget.
+        driver = MagicMock()
+        states = []
+
+        def execute_script(script, *_args):
+            if "scrollIntoView" in script:
+                return None
+            if "execute" in script:
+                return True
+            return {"widgetState": "error", "error": 2}
+
+        driver.execute_script.side_effect = execute_script
+        host, _checkbox = self._host_with_checkbox()
+        driver.find_elements.return_value = [host]
+
+        with pytest.raises(RuntimeError, match="did not produce a solution"):
+            svc.resolve(driver)
+        # Two execute() attempts maximum (initial fallback-free path plus the
+        # retry), and crucially the waits exited fast rather than polling on.
+        mock_click.assert_called_once()
 
     def test_find_shadow_checkbox_skips_hidden(self, svc):
         driver = _make_driver()

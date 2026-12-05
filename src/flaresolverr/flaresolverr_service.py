@@ -1582,15 +1582,19 @@ def _build_challenge_result(
 ) -> ChallengeResolutionResultT:
     challenge_res = ChallengeResolutionResultT({})
     challenge_res.turnstile_token = turnstile_token
-    # The fcaptcha service stashes a solved checkbox token on the driver object
-    # (same pattern as the raw POST result) since ChallengeService.resolve
-    # cannot return values through the manager interface.
+    # The captcha services stash solved tokens on the driver object (same
+    # pattern as the raw POST result) since ChallengeService.resolve cannot
+    # return values through the manager interface. Consume-and-clear: tokens
+    # expire server-side, so a stale stash must not leak into responses of
+    # later requests on the same session.
     fcaptcha_token = getattr(driver, "_flaresolverr_fcaptcha_token", None)
     if fcaptcha_token:
         challenge_res.fcaptcha_token = fcaptcha_token
+        driver._flaresolverr_fcaptcha_token = None  # pyright: ignore[reportAttributeAccessIssue]
     privatecaptcha_token = getattr(driver, "_flaresolverr_privatecaptcha_token", None)
     if privatecaptcha_token:
         challenge_res.privatecaptcha_token = privatecaptcha_token
+        driver._flaresolverr_privatecaptcha_token = None  # pyright: ignore[reportAttributeAccessIssue]
 
     # postDataRaw stashes the real XHR result on the driver object (immune to
     # later navigation); window globals remain the fallback for flows where

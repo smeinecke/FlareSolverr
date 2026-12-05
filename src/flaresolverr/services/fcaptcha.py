@@ -106,6 +106,32 @@ return !!(
 );
 """
 
+# Grace-loop evidence probe: true while waiting for a checkbox to render is
+# still worthwhile, false once waiting is certainly wasted. Checkbox widget
+# instances expose their .checkbox element; InvisibleSession does not, which
+# discriminates the two widget types in FCaptcha.widgets. Without this probe
+# both invisible-only deployments (no checkbox ever renders) and already-solved
+# widgets (nothing left to wait for) burned the full grace on every request.
+KEEP_WAITING_SCRIPT = """
+var widgets = (window.FCaptcha && FCaptcha.widgets) || null;
+var hasMarkup = !!document.querySelector("[data-fcaptcha]");
+if (!widgets || widgets.size === 0) {
+    return hasMarkup || !!document.querySelector("script[src*='fcaptcha']");
+}
+var unsolvedCheckbox = false;
+var sawCheckboxWidget = false;
+widgets.forEach(function (w) {
+    if (w && w.checkbox) {
+        sawCheckboxWidget = true;
+        var solved = w.checkbox.getAttribute('aria-checked') === 'true' ||
+            w.checkbox.classList.contains('verified');
+        if (!solved) { unsolvedCheckbox = true; }
+    }
+});
+if (unsolvedCheckbox) { return true; }
+return !sawCheckboxWidget && hasMarkup;
+"""
+
 RENDER_GRACE_SECONDS = 8
 
 
@@ -124,6 +150,11 @@ class FCaptchaService(ChallengeService):
                 if driver.execute_script(DETECT_SCRIPT):
                     logger.info("Challenge detected. FCaptcha checkbox widget found.")
                     return True
+                # Invisible-only deployments never render a checkbox and solved
+                # widgets have nothing left to wait for - bail instead of
+                # burning the full grace on every request.
+                if not driver.execute_script(KEEP_WAITING_SCRIPT):
+                    return False
                 time.sleep(0.25)
             return False
         except Exception:  # noqa: BLE001
