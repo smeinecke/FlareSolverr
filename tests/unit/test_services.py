@@ -10,7 +10,9 @@ from flaresolverr.services.cloudflare import CloudflareService
 from flaresolverr.services.ddos_guard import DDoSGuardManualCaptchaError, DDoSGuardService, _wait_for_title_change
 from flaresolverr.services.fcaptcha import FCaptchaService
 from flaresolverr.services.manager import ServiceManager
+from flaresolverr.backends.selenium_context import SeleniumElement
 from flaresolverr.services.powblock import PowBlockService
+from flaresolverr.services.privatecaptcha import PrivateCaptchaService
 
 
 def _make_driver(title="Some Page", find_elements=None, **kwargs):
@@ -738,4 +740,140 @@ class TestFCaptchaService:
         info = svc.get_debug_info(driver)
         assert info["token"] is True
         assert info["checked"] is True
+        assert "secret-token" not in str(info)
+
+
+class TestPrivateCaptchaService:
+    @pytest.fixture
+    def svc(self):
+        return PrivateCaptchaService()
+
+    @staticmethod
+    def _driver(states):
+        """Driver mock whose execute_script returns queued probe states."""
+        driver = MagicMock()
+        queue = list(states)
+
+        def execute_script(script, *_args):
+            if "scrollIntoView" in script:
+                return None
+            if "execute" in script:
+                return True
+            return queue.pop(0) if queue else {}
+
+        driver.execute_script.side_effect = execute_script
+        return driver
+
+    @staticmethod
+    def _host_with_checkbox(displayed=True):
+        """private-captcha host whose shadow root yields a checkbox element."""
+        checkbox = MagicMock()
+        checkbox.is_displayed.return_value = displayed
+        shadow = MagicMock()
+        shadow.find_element.return_value = checkbox
+        host = MagicMock()
+        host._element.shadow_root = shadow
+        return host, checkbox
+
+    def test_name(self, svc):
+        assert svc.name == "privatecaptcha"
+
+    def test_detect_true(self, svc):
+        driver = _make_driver()
+        driver.execute_script.return_value = True
+        assert svc.detect(driver) is True
+
+    def test_detect_false(self, svc):
+        driver = _make_driver()
+        driver.execute_script.return_value = False
+        assert svc.detect(driver) is False
+
+    def test_detect_swallows_navigation_errors(self, svc):
+        driver = _make_driver()
+        driver.execute_script.side_effect = WebDriverException("aborted by navigation")
+        assert svc.detect(driver) is False
+
+    @patch("flaresolverr.services.privatecaptcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_clicks_shadow_checkbox_and_stashes_token(self, mock_click, mock_sleep, svc):
+        driver = self._driver([{"token": "tok-pc", "widgetState": "verified"}])
+        host, checkbox = self._host_with_checkbox()
+        driver.find_elements.return_value = [host]
+
+        svc.resolve(driver)
+
+        clicked = mock_click.call_args[0][1]
+        assert isinstance(clicked, SeleniumElement)
+        assert clicked._element is checkbox
+        assert driver._flaresolverr_privatecaptcha_token == "tok-pc"
+
+    @patch("flaresolverr.services.privatecaptcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_uses_execute_when_no_shadow_checkbox(self, mock_click, mock_sleep, svc):
+        driver = self._driver([{"token": "tok-exec", "widgetState": "verified"}])
+        driver.find_elements.return_value = []
+
+        svc.resolve(driver)
+
+        mock_click.assert_not_called()
+        assert driver._flaresolverr_privatecaptcha_token == "tok-exec"
+
+    @patch("flaresolverr.services.privatecaptcha.CLICK_TIMEOUT_SECONDS", 0.3)
+    @patch("flaresolverr.services.privatecaptcha.SOLVE_TIMEOUT_SECONDS", 1.0)
+    @patch("flaresolverr.services.privatecaptcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_falls_back_to_execute_after_dead_click(self, mock_click, mock_sleep, svc):
+        # The click produces no token; only once execute() fires does the
+        # widget verify - the fallback must deliver it within the total budget.
+        driver = MagicMock()
+        executed = {"fired": False}
+
+        def execute_script(script, *_args):
+            if "scrollIntoView" in script:
+                return None
+            if "execute" in script:
+                executed["fired"] = True
+                return True
+            if executed["fired"]:
+                return {"token": "tok-retry", "widgetState": "verified"}
+            return {"widgetState": "inprogress"}
+
+        driver.execute_script.side_effect = execute_script
+        host, _checkbox = self._host_with_checkbox()
+        driver.find_elements.return_value = [host]
+
+        svc.resolve(driver)
+
+        mock_click.assert_called_once()
+        assert driver._flaresolverr_privatecaptcha_token == "tok-retry"
+
+    @patch("flaresolverr.services.privatecaptcha.CLICK_TIMEOUT_SECONDS", 0.2)
+    @patch("flaresolverr.services.privatecaptcha.SOLVE_TIMEOUT_SECONDS", 0.5)
+    @patch("flaresolverr.services.privatecaptcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_raises_after_timeout_without_token(self, mock_click, mock_sleep, svc):
+        driver = self._driver([{}])
+        driver.find_elements.return_value = []
+
+        with pytest.raises(RuntimeError, match="did not produce a solution"):
+            svc.resolve(driver)
+
+    def test_find_shadow_checkbox_skips_hidden(self, svc):
+        driver = _make_driver()
+        host, _checkbox = self._host_with_checkbox(displayed=False)
+        driver.find_elements.return_value = [host]
+        assert svc._find_shadow_checkbox(driver) is None
+
+    def test_find_shadow_checkbox_none_without_shadow_support(self, svc):
+        driver = _make_driver()
+        host = MagicMock(spec=[])  # no _element attribute at all
+        driver.find_elements.return_value = [host]
+        assert svc._find_shadow_checkbox(driver) is None
+
+    def test_get_debug_info_masks_token(self, svc):
+        driver = _make_driver()
+        driver.execute_script.return_value = {"token": "secret-token", "widgetState": "verified"}
+        info = svc.get_debug_info(driver)
+        assert info["token"] is True
+        assert info["service"] == "privatecaptcha"
         assert "secret-token" not in str(info)

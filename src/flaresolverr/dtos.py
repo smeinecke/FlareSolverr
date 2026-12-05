@@ -14,6 +14,7 @@ class ChallengeResolutionResultT:
     screenshot: str | None = None
     turnstile_token: str | None = None
     fcaptcha_token: str | None = None
+    privatecaptcha_token: str | None = None
     isBinary: bool | None = None
     # True when the captured response is a challenge page, not the target's
     # application response (postDataRaw / sessions.fetch).
