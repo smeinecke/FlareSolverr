@@ -1,4 +1,7 @@
 import json
+import multiprocessing
+import runpy
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -6,6 +9,32 @@ from bottle import HTTPResponse
 
 pytest.importorskip("func_timeout")
 from flaresolverr import flaresolverr
+
+
+def test_main_invokes_freeze_support_before_posix_startup(monkeypatch) -> None:
+    """Frozen Linux children must be intercepted before starting the server.
+
+    Python 3.14 uses forkserver by default on Unix, so multiprocessing support
+    is required in frozen POSIX executables as well as on Windows.
+    """
+
+    class FreezeSupportCalled(Exception):
+        pass
+
+    class StartupContinued(Exception):
+        pass
+
+    def fake_freeze_support() -> None:
+        raise FreezeSupportCalled
+
+    def startup_continued() -> None:
+        raise StartupContinued
+
+    monkeypatch.setattr(multiprocessing, "freeze_support", fake_freeze_support)
+    monkeypatch.setattr(flaresolverr.utils, "get_config_log_html", startup_continued)
+
+    with pytest.raises(FreezeSupportCalled):
+        runpy.run_path(str(Path(flaresolverr.__file__)), run_name="__main__")
 
 
 def test_default_error_handler_returns_json_body(monkeypatch) -> None:
@@ -459,7 +488,9 @@ def test_v1_auth_disabled_by_default(monkeypatch) -> None:
     monkeypatch.setattr(flaresolverr, "api_token", None)
     monkeypatch.setattr(flaresolverr, "request", SimpleNamespace(json={"cmd": "request.get"}, get_header=lambda _name: None))
     monkeypatch.setattr(flaresolverr, "env_proxy_url", None)
-    monkeypatch.setattr(flaresolverr.flaresolverr_service, "controller_v1_endpoint", lambda _req: called.__setitem__("value", True) or SimpleNamespace(__error_500__=False))
+    monkeypatch.setattr(
+        flaresolverr.flaresolverr_service, "controller_v1_endpoint", lambda _req: called.__setitem__("value", True) or SimpleNamespace(__error_500__=False)
+    )
     monkeypatch.setattr(flaresolverr.utils, "object_to_dict", lambda _res: {"ok": True})
 
     flaresolverr.controller_v1()
@@ -488,7 +519,9 @@ def test_v1_auth_accepts_configured_bearer(monkeypatch) -> None:
         SimpleNamespace(json={"cmd": "request.get"}, get_header=lambda name, _default=None: "Bearer secret-token" if name == "Authorization" else None),
     )
     monkeypatch.setattr(flaresolverr, "env_proxy_url", None)
-    monkeypatch.setattr(flaresolverr.flaresolverr_service, "controller_v1_endpoint", lambda _req: called.__setitem__("value", True) or SimpleNamespace(__error_500__=False))
+    monkeypatch.setattr(
+        flaresolverr.flaresolverr_service, "controller_v1_endpoint", lambda _req: called.__setitem__("value", True) or SimpleNamespace(__error_500__=False)
+    )
     monkeypatch.setattr(flaresolverr.utils, "object_to_dict", lambda _res: {"ok": True})
 
     result = flaresolverr.controller_v1()

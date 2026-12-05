@@ -25,7 +25,6 @@ IS_POSIX = sys.platform.startswith(("darwin", "cygwin", "linux", "linux2", "free
 
 
 class Patcher(object):
-    lock = Lock()
     exe_name = "chromedriver%s"
 
     platform = sys.platform
@@ -132,6 +131,18 @@ class Patcher(object):
             self.platform_name = "freebsd"
             self.exe_name %= ""
 
+    def _has_stealth_patched_marker(self) -> bool:
+        """Return True when the marker belongs to the active browser/driver."""
+        directories = set()
+        if self.executable_path:
+            directories.add(os.path.dirname(os.path.abspath(self.executable_path)))
+            directories.add(os.path.dirname(os.path.realpath(self.executable_path)))
+        browser_path = os.environ.get("CHROME_EXE_PATH")
+        if browser_path:
+            directories.add(os.path.dirname(os.path.abspath(browser_path)))
+            directories.add(os.path.dirname(os.path.realpath(browser_path)))
+        return any(directory and os.path.exists(os.path.join(directory, ".stealth-patched")) for directory in directories)
+
     def auto(self, executable_path=None, force=False, version_main=None, _=None) -> bool | None:
         """
 
@@ -161,7 +172,7 @@ class Patcher(object):
         if self._custom_exe_path:
             # Skip patching for FlareSolverr custom stealth-patched chromedriver.
             # The CDC aliases are already removed at source level (C++ Patch 10).
-            if os.path.exists("/opt/chromium/.stealth-patched"):
+            if self._has_stealth_patched_marker():
                 return True
             if not os.path.isfile(self.executable_path):
                 # The cached patched binary is missing (e.g. deleted by a

@@ -3,6 +3,9 @@ import logging
 
 logger = logging.getLogger(__name__)
 import multiprocessing
+
+multiprocessing.freeze_support()
+
 import os
 import secrets
 import signal
@@ -165,11 +168,6 @@ def controller_v1_path(group: str, command: str) -> dict[str, Any]:
 
 if __name__ == "__main__":
     # check python version
-
-    # fix for HEADLESS=false in Windows binary
-    # https://stackoverflow.com/a/27694505
-    if os.name == "nt":
-        multiprocessing.freeze_support()
 
     # fix ssl certificates for compiled binaries
     # https://github.com/pyinstaller/pyinstaller/issues/7229

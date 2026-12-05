@@ -94,6 +94,18 @@ def _load_stealth_script(fallback: bool = False) -> str:
     return _STEALTH_SCRIPT
 
 
+def _binary_directories(path: str | None) -> list[str]:
+    """Return the direct and resolved directories for a binary path."""
+    if not path:
+        return []
+    directories = []
+    for binary_path in (os.path.abspath(path), os.path.realpath(path)):
+        directory = os.path.dirname(binary_path)
+        if directory not in directories:
+            directories.append(directory)
+    return directories
+
+
 def _is_custom_chromium() -> bool:
     global _CUSTOM_CHROMIUM
 
@@ -114,9 +126,9 @@ def _is_custom_chromium() -> bool:
     # The chromium-patches Dockerfile writes this sentinel to /opt/chromium/
     # and the main Dockerfile copies it alongside the binary to /usr/bin/.
     # Checking for it avoids spawning a Chrome subprocess and is reliable.
-    # Also accept a sentinel next to the extracted local chrome binary.
-    chrome_dir = os.path.dirname(get_chrome_exe_path() or "")
-    _CUSTOM_CHROMIUM = os.path.exists("/opt/chromium/.stealth-patched") or (chrome_dir != "" and os.path.exists(os.path.join(chrome_dir, ".stealth-patched")))
+    # Accept a sentinel next to the browser binary actually being launched.
+    chrome_dirs = _binary_directories(get_chrome_exe_path())
+    _CUSTOM_CHROMIUM = any(os.path.exists(os.path.join(chrome_dir, ".stealth-patched")) for chrome_dir in chrome_dirs)
     return bool(_CUSTOM_CHROMIUM)
 
 
@@ -136,9 +148,7 @@ def _get_custom_chromium_manifest() -> dict[str, Any]:
     _CUSTOM_CHROMIUM_MANIFEST = {}
     # Prefer the manifest adjacent to the binary actually being launched;
     # a stale /opt/chromium copy must not gate flags for a different binary.
-    chrome_dir = os.path.dirname(get_chrome_exe_path() or "")
-    candidates = [os.path.join(chrome_dir, ".stealth-manifest.json")] if chrome_dir else []
-    candidates.append("/opt/chromium/.stealth-manifest.json")
+    candidates = [os.path.join(chrome_dir, ".stealth-manifest.json") for chrome_dir in _binary_directories(get_chrome_exe_path())]
     for path in candidates:
         try:
             with open(path) as f:
