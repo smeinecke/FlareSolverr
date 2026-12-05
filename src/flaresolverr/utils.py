@@ -2,6 +2,7 @@ import glob
 import hashlib
 import json
 import logging
+import math
 
 logger = logging.getLogger(__name__)
 import os
@@ -1931,16 +1932,44 @@ def _generate_bezier_curve(start: tuple[float, float], end: tuple[float, float],
     return curve_points
 
 
+_ELEMENT_RECT_SCRIPT = "const r = arguments[0].getBoundingClientRect();return {x: r.x, y: r.y, width: r.width, height: r.height};"
+
+
+def _scroll_element_into_view_stable(driver: BrowserContext, element, timeout: float = 3.0) -> dict[str, Any]:
+    """Scroll an element into view and return its viewport rect once it stops moving.
+
+    Pages with CSS `scroll-behavior: smooth` animate scrollIntoView
+    asynchronously, so a getBoundingClientRect read immediately after the call
+    returns a mid-animation position. `behavior: 'instant'` overrides the CSS
+    where supported; the stability poll covers both smooth-scroll leftovers and
+    lazy-load layout shift. Returns the element's bounding client rect.
+    """
+    driver.execute_script(
+        "arguments[0].scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});",
+        element,
+    )
+    deadline = time.monotonic() + timeout
+    last_rect: dict[str, Any] | None = None
+    stable_samples = 0
+    while time.monotonic() < deadline:
+        rect: dict[str, Any] = driver.execute_script(_ELEMENT_RECT_SCRIPT, element)
+        if last_rect is not None and abs(rect["x"] - last_rect["x"]) < 0.5 and abs(rect["y"] - last_rect["y"]) < 0.5:
+            stable_samples += 1
+            if stable_samples >= 2:
+                return rect
+        else:
+            stable_samples = 0
+        last_rect = rect
+        time.sleep(0.05)
+    return last_rect if last_rect is not None else driver.execute_script(_ELEMENT_RECT_SCRIPT, element)
+
+
 def _human_like_click(driver: BrowserContext, element) -> None:
     """Perform a human-like mouse movement and click with bezier curves and randomness."""
     # Scroll into view first - element.location is document-space, but
     # ActionChains targets are viewport-space, so the geometry below must
-    # be measured after scrolling via getBoundingClientRect.
-    driver.execute_script("arguments[0].scrollIntoView({block: 'center', inline: 'center'});", element)
-    rect = driver.execute_script(
-        "const r = arguments[0].getBoundingClientRect();return {x: r.x, y: r.y, width: r.width, height: r.height};",
-        element,
-    )
+    # be measured after scrolling settles via getBoundingClientRect.
+    rect = _scroll_element_into_view_stable(driver, element)
     size = {"width": rect["width"], "height": rect["height"]}
     element_center_x = rect["x"] + rect["width"] / 2
     element_center_y = rect["y"] + rect["height"] / 2
@@ -1968,6 +1997,36 @@ def _human_like_click(driver: BrowserContext, element) -> None:
         start_y = random.uniform(0, viewport_height)  # nosec B311
 
     points = _generate_bezier_curve((start_x, start_y), (target_x, target_y), control_points=random.randint(1, 2))  # nosec B311
+
+    # Human hand micro-tremor: real pointer paths deviate ~1px from their local
+    # moving average. A mathematically clean bezier reports tremor ~0.05-0.15,
+    # which behavior-scored captchas read as synthetic injection.
+    points = [
+        (x + random.gauss(0, 1.2), y + random.gauss(0, 1.2))
+        for x, y in points  # nosec B311
+    ]
+
+    # Overshoot and correct: humans routinely pass small targets before settling
+    # back onto them. The exit-and-reenter of the target rect is counted as a
+    # correction, a strong independent human marker.
+    approach_dx = target_x - start_x
+    approach_dy = target_y - start_y
+    approach_len = math.hypot(approach_dx, approach_dy) or 1.0
+    overshoot_dist = min(20.0, math.hypot(size["width"], size["height"]) / 2 + random.uniform(3, 9))  # nosec B311
+    overshoot_x = target_x + approach_dx / approach_len * overshoot_dist + random.gauss(0, 1)  # nosec B311
+    overshoot_y = target_y + approach_dy / approach_len * overshoot_dist + random.gauss(0, 1)  # nosec B311
+    points.append((overshoot_x, overshoot_y))
+    points.append((overshoot_x + (target_x - overshoot_x) * 0.5, overshoot_y + (target_y - overshoot_y) * 0.5))
+
+    # Hover: a few micro-adjustments inside the target before the press.
+    for _ in range(random.randint(1, 3)):  # nosec B311
+        points.append(
+            (
+                target_x + random.uniform(-size["width"] / 4, size["width"] / 4),  # nosec B311
+                target_y + random.uniform(-size["height"] / 4, size["height"] / 4),  # nosec B311
+            )
+        )
+    points.append((target_x, target_y))
 
     actions = driver.action_chain()
     first_x, first_y = points[0]
@@ -2000,8 +2059,9 @@ def _human_like_click(driver: BrowserContext, element) -> None:
         actual_y += int_dy
         prev_x, prev_y = x, y
 
+        # Humans decelerate into the target: pauses grow along the approach.
         progress = i / len(points)
-        delay = 0.01 + 0.03 * (1 - abs(progress - 0.5) * 2)
+        delay = 0.012 + 0.045 * (progress**2)
         actions.pause(delay)
 
     target_int_x = round(target_x)
@@ -2013,7 +2073,7 @@ def _human_like_click(driver: BrowserContext, element) -> None:
         actual_x = target_int_x
         actual_y = target_int_y
 
-    actions.pause(_random_delay(0.05, 0.15))
+    actions.pause(_random_delay(0.15, 0.45))
     actions.click_and_hold()
     actions.move_by_offset(int(random.gauss(0, 1)), int(random.gauss(0, 1)))
     actions.pause(_random_delay(0.03, 0.08))

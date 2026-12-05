@@ -925,3 +925,58 @@ def test_get_webdriver_custom_backend_passes_env_to_chromedriver_service(monkeyp
     assert utils.get_webdriver() is driver
     assert popen_kwargs["env"] == {"LD_LIBRARY_PATH": "/clean"}
     assert service_kwargs["env"] == {"LD_LIBRARY_PATH": "/clean"}
+
+
+def test_scroll_element_into_view_stable_waits_for_settle():
+    # Regression: pages with CSS scroll-behavior:smooth animate scrollIntoView
+    # asynchronously. Measuring immediately after scrollIntoView returned a
+    # mid-animation rect hundreds of px off the element (FCaptcha demo missed
+    # clicks). The helper must keep polling until the rect stops moving.
+    driver = MagicMock()
+    element = MagicMock()
+    moving = [
+        {"x": 300.0, "y": 900.0, "width": 24.0, "height": 24.0},
+        {"x": 300.0, "y": 640.0, "width": 24.0, "height": 24.0},
+        {"x": 300.0, "y": 528.0, "width": 24.0, "height": 24.0},
+        {"x": 300.0, "y": 528.0, "width": 24.0, "height": 24.0},
+        {"x": 300.0, "y": 528.0, "width": 24.0, "height": 24.0},
+    ]
+    scripts = []
+    rects = iter(moving)
+
+    def exec_script(script, *_args):
+        scripts.append(script)
+        if "getBoundingClientRect" in script:
+            return next(rects, moving[-1])
+        return None
+
+    driver.execute_script.side_effect = exec_script
+
+    rect = utils._scroll_element_into_view_stable(driver, element)
+
+    assert rect["y"] == 528.0
+    scroll_calls = [s for s in scripts if "scrollIntoView" in s]
+    assert len(scroll_calls) == 1
+    assert "instant" in scroll_calls[0]
+
+
+def test_scroll_element_into_view_stable_returns_last_rect_on_timeout():
+    driver = MagicMock()
+    element = MagicMock()
+    positions = iter(
+        {"x": 100.0, "y": float(900 - i * 50), "width": 10.0, "height": 10.0} for i in range(100)
+    )
+
+    def exec_script(script, *_args):
+        if "getBoundingClientRect" in script:
+            return next(positions)
+        return None
+
+    driver.execute_script.side_effect = exec_script
+
+    start = time.monotonic()
+    rect = utils._scroll_element_into_view_stable(driver, element, timeout=0.12)
+    elapsed = time.monotonic() - start
+
+    assert elapsed < 1.0
+    assert rect is not None

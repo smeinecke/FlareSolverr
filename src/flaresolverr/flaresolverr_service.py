@@ -473,7 +473,7 @@ def _build_response_from_challenge(challenge_res: ChallengeResolutionT) -> V1Res
 def _cmd_sessions_create(req: V1RequestBase) -> V1ResponseBase:
     logger.debug("Creating new session...")
     req_stealth_mode = _resolve_request_stealth_mode(req)
-    enabled_services = req.enabledServices if req.enabledServices is not None else ["cloudflare", "ddos_guard", "powblock"]
+    enabled_services = req.enabledServices if req.enabledServices is not None else list(sessions.DEFAULT_ENABLED_SERVICES)
 
     max_runtime = timedelta(seconds=req.sessionMaxRuntime) if req.sessionMaxRuntime is not None else None
     idle_timeout = timedelta(seconds=req.sessionIdleTimeout) if req.sessionIdleTimeout is not None else None
@@ -1035,7 +1035,7 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
         if enabled_services is None and session is not None:
             enabled_services = session.enabled_services
         if enabled_services is None:
-            enabled_services = ["cloudflare", "ddos_guard", "powblock"]
+            enabled_services = list(sessions.DEFAULT_ENABLED_SERVICES)
         if req.waitInSeconds and req.waitInSeconds > 0 and req.waitInSeconds >= timeout * 0.8:
             logger.warning(f"waitInSeconds ({req.waitInSeconds}s) is close to maxTimeout ({timeout}s); the request may time out before the wait completes.")
         challenge_result = func_timeout(timeout, _evil_logic, (req, driver, method, enabled_services))
@@ -1416,7 +1416,9 @@ def _raise_if_navigation_error(driver: BrowserContext) -> None:
 def _find_and_scroll_element(driver: BrowserContext, selector: str, timeout: float, delay_min: float, delay_max: float) -> Any:
     """Wait for element by XPath, scroll it into view, and pause."""
     el = driver.wait_for_presence(By.XPATH, selector, timeout)
-    driver.execute_script("arguments[0].scrollIntoView({block:'center'});", el)
+    # scrollIntoView alone races pages with CSS `scroll-behavior: smooth`: the
+    # click/fill below would land on the mid-animation position.
+    utils._scroll_element_into_view_stable(driver, el)
     time.sleep(_random_delay(delay_min, delay_max))
     return el
 
@@ -1437,16 +1439,10 @@ def _execute_actions(driver: BrowserContext, actions: list) -> list[Any | None]:
             if selector is None:
                 raise RuntimeError("Action 'fill' requires a 'selector' field.")
             el = _find_and_scroll_element(driver, selector, default_action_timeout, 0.3, 0.6)
-            # Click with a random non-zero offset from center so that
-            # hasClickedEmailFieldExactCenter / hasClickedFieldSmallMargin
-            # bot-detection checks don't flag the exact-center pattern.
-            size = el.size
-            max_dx = max(4, size.get("width", 30) // 4)
-            max_dy = max(4, size.get("height", 16) // 4)
-            # Ensure the offset is at least 2px in at least one direction.
-            dx = random.uniform(2, max_dx) * random.choice([-1, 1])  # nosec B311
-            dy = random.uniform(-max_dy, max_dy)  # nosec B311
-            driver.action_chain().move_to_element_with_offset(el, int(dx), int(dy)).pause(_random_delay(0.05, 0.1)).click().perform()
+            # Focus the field with a full mouse-approach trajectory: a bare
+            # action-chain jump+click is exactly the robotic input pattern
+            # behavior-scored captchas (FCaptcha) key on.
+            utils._human_like_click(driver, el)
             time.sleep(_random_delay(0.1, 0.2))
             el.clear()
             # Type character-by-character with realistic inter-key delays
@@ -1586,6 +1582,12 @@ def _build_challenge_result(
 ) -> ChallengeResolutionResultT:
     challenge_res = ChallengeResolutionResultT({})
     challenge_res.turnstile_token = turnstile_token
+    # The fcaptcha service stashes a solved checkbox token on the driver object
+    # (same pattern as the raw POST result) since ChallengeService.resolve
+    # cannot return values through the manager interface.
+    fcaptcha_token = getattr(driver, "_flaresolverr_fcaptcha_token", None)
+    if fcaptcha_token:
+        challenge_res.fcaptcha_token = fcaptcha_token
 
     # postDataRaw stashes the real XHR result on the driver object (immune to
     # later navigation); window globals remain the fallback for flows where

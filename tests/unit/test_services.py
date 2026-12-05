@@ -8,6 +8,7 @@ from flaresolverr.services.base import ChallengeService
 from flaresolverr.services.brave import BraveService
 from flaresolverr.services.cloudflare import CloudflareService
 from flaresolverr.services.ddos_guard import DDoSGuardManualCaptchaError, DDoSGuardService, _wait_for_title_change
+from flaresolverr.services.fcaptcha import FCaptchaService
 from flaresolverr.services.manager import ServiceManager
 from flaresolverr.services.powblock import PowBlockService
 
@@ -614,3 +615,127 @@ class TestPowBlockService:
         url = svc._build_verify_url("https://edge.example/ch?a b=c/d", 7, "T+/=")
         assert "a+b=c%2Fd" in url
         assert url.endswith("powblock=7&pbchal=T+/=")
+
+
+class TestFCaptchaService:
+    @pytest.fixture
+    def svc(self):
+        return FCaptchaService()
+
+    @staticmethod
+    def _driver(states):
+        """Driver mock whose execute_script returns queued probe states."""
+        driver = MagicMock()
+        queue = list(states)
+
+        def execute_script(script, *_args):
+            if "scrollIntoView" in script:
+                return None
+            return queue.pop(0) if queue else {}
+
+        driver.execute_script.side_effect = execute_script
+        return driver
+
+    @staticmethod
+    def _checkbox(displayed=True, checked="false"):
+        el = MagicMock()
+        el.is_displayed.return_value = displayed
+        el.get_attribute.return_value = checked
+        return el
+
+    def test_name(self, svc):
+        assert svc.name == "fcaptcha"
+
+    def test_detect_true(self, svc):
+        driver = _make_driver()
+        driver.execute_script.return_value = True
+        assert svc.detect(driver) is True
+
+    def test_detect_false(self, svc):
+        driver = _make_driver()
+        driver.execute_script.return_value = False
+        assert svc.detect(driver) is False
+
+    @patch("flaresolverr.services.fcaptcha.time.sleep")
+    def test_detect_waits_for_async_widget_render(self, mock_sleep, svc):
+        # The widget is rendered by JS after the page loads - the first probe
+        # must not permanently miss it while FCaptcha is present.
+        driver = _make_driver()
+        driver.execute_script.side_effect = [False, True, False, True]
+        assert svc.detect(driver) is True
+
+    @patch("flaresolverr.services.fcaptcha.RENDER_GRACE_SECONDS", 0.01)
+    def test_detect_times_out_grace_when_widget_never_renders(self, svc):
+        driver = _make_driver()
+        driver.execute_script.side_effect = [False, True, False]
+        assert svc.detect(driver) is False
+
+    def test_detect_swallows_navigation_errors(self, svc):
+        driver = _make_driver()
+        driver.execute_script.side_effect = WebDriverException("aborted by navigation")
+        assert svc.detect(driver) is False
+
+    @patch("flaresolverr.services.fcaptcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_clicks_and_stashes_token(self, mock_click, mock_sleep, svc):
+        driver = self._driver([
+            {"loading": True, "checked": False, "failed": False},
+            {"token": "tok-abc", "checked": True, "failed": False, "loading": False},
+        ])
+        checkbox = self._checkbox()
+        driver.find_elements.return_value = [checkbox]
+
+        svc.resolve(driver)
+
+        mock_click.assert_called_once_with(driver, checkbox)
+        assert driver._flaresolverr_fcaptcha_token == "tok-abc"
+
+    @patch("flaresolverr.services.fcaptcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_retries_once_on_failed_state_then_raises(self, mock_click, mock_sleep, svc):
+        driver = self._driver([{"failed": True, "checked": False, "loading": False}] * 4)
+        driver.find_elements.return_value = [self._checkbox()]
+
+        with pytest.raises(RuntimeError, match="did not produce a token"):
+            svc.resolve(driver)
+
+        assert mock_click.call_count == 2
+
+    @patch("flaresolverr.services.fcaptcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_raises_when_no_checkbox_and_no_token(self, mock_click, mock_sleep, svc):
+        driver = self._driver([{}])
+        driver.find_elements.return_value = []
+
+        with pytest.raises(RuntimeError, match="not found"):
+            svc.resolve(driver)
+        mock_click.assert_not_called()
+
+    @patch("flaresolverr.services.fcaptcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_returns_early_when_widget_already_solved(self, mock_click, mock_sleep, svc):
+        # Checkbox detached but token present (e.g. solved between detect and resolve).
+        driver = self._driver([{"token": "tok-old", "checked": True}])
+        driver.find_elements.return_value = []
+
+        svc.resolve(driver)
+
+        mock_click.assert_not_called()
+        assert driver._flaresolverr_fcaptcha_token == "tok-old"
+
+    def test_find_checkbox_skips_hidden_and_checked(self, svc):
+        driver = _make_driver()
+        hidden = self._checkbox(displayed=False)
+        checked = self._checkbox(displayed=True, checked="true")
+        visible = self._checkbox(displayed=True, checked="false")
+        driver.find_elements.return_value = [hidden, checked, visible]
+
+        assert svc._find_checkbox(driver) is visible
+
+    def test_get_debug_info_masks_token(self, svc):
+        driver = _make_driver()
+        driver.execute_script.return_value = {"token": "secret-token", "checked": True}
+        info = svc.get_debug_info(driver)
+        assert info["token"] is True
+        assert info["checked"] is True
+        assert "secret-token" not in str(info)
