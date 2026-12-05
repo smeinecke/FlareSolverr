@@ -12,7 +12,7 @@ class SeleniumBaseBackend:
     def create_driver(self, proxy: dict[str, Any] | None, stealth_mode: str) -> Any:
         logger.debug("Launching web browser (seleniumbase)...")
         try:
-            from seleniumbase import Driver  # pyright: ignore[reportMissingImports]
+            from seleniumbase import Driver  # pyright: ignore[reportMissingImports, reportAttributeAccessIssue]
         except ImportError as e:
             raise ImportError(
                 "seleniumbase is not installed. Install with: pip install 'seleniumbase>=4.30' "

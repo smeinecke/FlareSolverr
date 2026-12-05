@@ -199,7 +199,7 @@ curl 'http://localhost:8191/health?details=true'
       "requestCount": 3,
       "locked": true,
       "stealthMode": "standard",
-      "enabledServices": ["cloudflare", "ddos_guard", "powblock"],
+      "enabledServices": ["cloudflare", "ddos_guard", "powblock", "fcaptcha"],
       "hasProxy": true,
       "userAgent": "Mozilla/5.0 ...",
       "maxRuntimeSeconds": null,
@@ -231,7 +231,7 @@ This also speeds up the requests since it won't have to launch a new browser ins
 | stealthMode | Optional enum override: `"off"`, `"standard"`, `"csp-safe"`. Preferred over `stealth` for explicit behavior. |
 | userAgent | Optional. Custom browser user agent for the session. |
 | acceptLanguage | Optional. Overrides the global `ACCEPT_LANGUAGE` for this session. Example: `"acceptLanguage": "de-DE,de"`. |
-| enabledServices | Optional. List of challenge services to enable for this session. Default: `["cloudflare", "ddos_guard", "powblock"]`. |
+| enabledServices | Optional. List of challenge services to enable for this session. Default: `["cloudflare", "ddos_guard", "powblock", "fcaptcha"]`. |
 | sessionMaxRuntime | Optional. Per-session maximum lifetime in seconds. |
 | sessionIdleTimeout | Optional. Per-session idle timeout in seconds. |
 
@@ -483,7 +483,7 @@ All `selector` values must be **XPath** expressions.
 
 | Action type | Parameters | Description |
 | ----------- | ---------- | ----------- |
-| `fill` | `selector` (XPath), `value` (string) | Types the value into the field character-by-character with randomised delays. |
+| `fill` | `selector` (XPath), `value` (string) | Focuses the field with a human-like mouse movement, then types the value character-by-character with randomised delays. |
 | `click` | `selector` (XPath), `humanLike` (bool, default `false`) | Clicks the element. `humanLike=true` uses bezier-curve mouse movement. |
 | `wait_for` | `selector` (XPath), `timeout` (ms, optional, default `15000`) | Blocks until the element is visible. |
 | `wait` | `seconds` (number) | Sleeps for the given number of seconds. |
@@ -586,6 +586,7 @@ Example response from a `request.get`:
     ],
     "userAgent": "Windows NT 10.0; Win64; x64) AppleWebKit/5...",
     "turnstile_token": "03AGdBq24k3lK7JH2v8uN1T5F...",
+    "fcaptcha_token": "eyJhY3Rpb24iOiIiLCJzY29yZSI6MC4yNC...",
     "title": "Example Domain",
     "screenshot": "iVBORw0KGgoAAAANSUhEUgAA...",
     "evalResult": "Hello from JS",

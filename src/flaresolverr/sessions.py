@@ -21,6 +21,11 @@ class SessionLimitExceededError(Exception):
     """Raised when creating a new session would exceed SESSION_MAX_COUNT."""
 
 
+# Challenge services enabled by default for sessions and requests that do not
+# pass explicit enabledServices. Keep in sync with API.md.
+DEFAULT_ENABLED_SERVICES = ["cloudflare", "ddos_guard", "powblock", "fcaptcha"]
+
+
 def _process_alive(pid: int) -> bool:
     """Best-effort check whether a process with the given PID is still alive (not a zombie)."""
     try:
@@ -139,7 +144,7 @@ class Session:
         self.stealth_mode = stealth_mode
         self.user_agent_override = user_agent_override
         self.accept_language_override = accept_language_override
-        self.enabled_services = enabled_services if enabled_services is not None else ["cloudflare", "ddos_guard", "powblock"]
+        self.enabled_services = enabled_services if enabled_services is not None else list(DEFAULT_ENABLED_SERVICES)
         self.request_count = 0
         self.lock = threading.Lock()
         self.last_used_at = created_at
@@ -303,7 +308,7 @@ class SessionsStorage:
                     logger.exception("Failed to quit driver after setup failure")
                 raise
             created_at = datetime.now()
-            effective_enabled_services = enabled_services if enabled_services is not None else ["cloudflare"]
+            effective_enabled_services = enabled_services if enabled_services is not None else list(DEFAULT_ENABLED_SERVICES)
             effective_max_runtime = max_runtime if max_runtime is not None else utils.get_config_session_max_runtime()
             effective_idle_timeout = idle_timeout if idle_timeout is not None else utils.get_config_session_idle_timeout()
             session = Session(

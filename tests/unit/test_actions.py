@@ -31,10 +31,11 @@ def _make_driver():
     driver.page_source = "<html></html>"
     driver.get_cookies.return_value = []
     driver.execute_script.return_value = None
-    # innerWidth/innerHeight used by _human_like_click
+    # innerWidth/innerHeight and element rects used by _human_like_click
     driver.execute_script.side_effect = lambda script, *_: (
         800 if "innerWidth" in script else
         600 if "innerHeight" in script else
+        {"x": 100.0, "y": 200.0, "width": 120.0, "height": 40.0} if "getBoundingClientRect" in script else
         None
     )
     return driver
@@ -110,7 +111,18 @@ class TestFillAction:
         _patch_action_chains(driver)
         monkeypatch.setattr(svc.time, "sleep", lambda _: None)
         scripts = []
-        driver.execute_script.side_effect = lambda s, *_: scripts.append(s)
+
+        def record_script(s, *_):
+            scripts.append(s)
+            if "innerWidth" in s:
+                return 800
+            if "innerHeight" in s:
+                return 600
+            if "getBoundingClientRect" in s:
+                return {"x": 100.0, "y": 200.0, "width": 120.0, "height": 40.0}
+            return None
+
+        driver.execute_script.side_effect = record_script
 
         svc._execute_actions(driver, [{"type": "fill", "selector": "//input", "value": "x"}])
 
