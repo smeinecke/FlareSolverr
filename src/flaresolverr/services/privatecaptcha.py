@@ -186,6 +186,13 @@ class PrivateCaptchaService(ChallengeService):
             state = self._read_state(driver)
             if state.get("token"):
                 return state["token"]
+            # STATE_ERROR (puzzle fetch failure, worker failure) never recovers
+            # on its own - bail out so the execute() fallback or the final
+            # raise happens without burning the budget. Zero puzzles are not
+            # affected: they short-circuit to verified without entering the
+            # error state.
+            if state.get("widgetState") == "error":
+                return None
             time.sleep(0.5)
         return None
 

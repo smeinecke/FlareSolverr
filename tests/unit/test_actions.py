@@ -396,3 +396,28 @@ class TestBuildChallengeResultIntegration:
         svc._build_challenge_result(req, driver, None)
 
         assert sequence.index("actions") < sequence.index("page_source")
+
+    def test_captcha_tokens_are_consumed_and_cleared(self, monkeypatch):
+        """Solved captcha tokens must surface once, then be cleared.
+
+        Both token types expire server-side; a stale stash leaking into the
+        responses of later requests on the same session would hand callers
+        worthless tokens.
+        """
+        driver = _make_driver()
+        driver._flaresolverr_fcaptcha_token = "fc-tok"
+        driver._flaresolverr_privatecaptcha_token = "pc-tok"
+        monkeypatch.setattr(svc.utils, "get_user_agent", lambda _: "Chrome/1")
+
+        req = V1RequestBase({"cmd": "request.get", "url": "https://x.com"})
+        res = svc._build_challenge_result(req, driver, None)
+
+        assert res.fcaptcha_token == "fc-tok"
+        assert res.privatecaptcha_token == "pc-tok"
+        assert driver._flaresolverr_fcaptcha_token is None
+        assert driver._flaresolverr_privatecaptcha_token is None
+
+        # A second result build on the same session must not repeat them.
+        res2 = svc._build_challenge_result(req, driver, None)
+        assert res2.fcaptcha_token is None
+        assert res2.privatecaptcha_token is None
