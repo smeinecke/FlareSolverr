@@ -1588,6 +1588,9 @@ def _build_challenge_result(
     fcaptcha_token = getattr(driver, "_flaresolverr_fcaptcha_token", None)
     if fcaptcha_token:
         challenge_res.fcaptcha_token = fcaptcha_token
+    privatecaptcha_token = getattr(driver, "_flaresolverr_privatecaptcha_token", None)
+    if privatecaptcha_token:
+        challenge_res.privatecaptcha_token = privatecaptcha_token
 
     # postDataRaw stashes the real XHR result on the driver object (immune to
     # later navigation); window globals remain the fallback for flows where
