@@ -334,6 +334,7 @@ jobs:
           PORT: "8191"
           CHROME_EXE_PATH: /tmp/chromium/chrome
           FLARESOLVERR_CUSTOM_CHROMIUM: "true"
+          STEALTH_MODE: standard
           STEALTH_INPUT_TIMING: "1"
           STEALTH_INPUT_FIDELITY: "1"
         run: |
