@@ -1,0 +1,133 @@
+name: Refresh Release Binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to refresh. Leave empty for the latest release."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: release-binary-refresh-${{ github.event.inputs.release_tag || 'latest' }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-release:
+    name: Resolve release
+    if: github.repository == 'smeinecke/FlareSolverr'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - name: Resolve release tag
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_TAG: ${{ github.event.inputs.release_tag || '' }}
+        run: |
+          if [ -n "$INPUT_RELEASE_TAG" ]; then
+            release_tag="$INPUT_RELEASE_TAG"
+          else
+            release_tag=$(gh release view --repo "${{ github.repository }}" --json tagName --jq .tagName)
+          fi
+          echo "tag=$release_tag" >> "$GITHUB_OUTPUT"
+          echo "Refreshing binaries for release $release_tag"
+
+  build-binaries:
+    name: Build ${{ matrix.name }} binary
+    needs: resolve-release
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux
+          - os: windows-latest
+            name: windows
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve-release.outputs.tag }}
+
+      - name: Checkout current packaging script
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .ci-overrides
+          fetch-depth: 1
+
+      - name: Use current packaging script when needed
+        shell: bash
+        run: |
+          if ! grep -q 'resolve_stock_chromium_revision' src/flaresolverr/build_package.py; then
+            cp .ci-overrides/src/flaresolverr/build_package.py src/flaresolverr/build_package.py
+            echo "Using packaging script from the default branch for browser snapshot resolution"
+          fi
+          rm -rf .ci-overrides
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      - name: Install dependencies
+        run: |
+          uv sync --extra build
+
+      - name: Build artifacts
+        run: |
+          cd src/flaresolverr
+          uv run python build_package.py
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: flaresolverr-${{ matrix.name }}
+          path: dist/flaresolverr_*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish refreshed binaries
+    permissions:
+      contents: write
+    needs: [resolve-release, build-binaries]
+    if: github.repository == 'smeinecke/FlareSolverr'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download binaries
+        uses: actions/download-artifact@v5
+        with:
+          path: downloaded
+          pattern: flaresolverr-*
+          merge-multiple: true
+
+      - name: Collect binaries
+        run: |
+          mkdir -p release-assets
+          find downloaded -type f -name 'flaresolverr_*' -exec cp {} release-assets/ \;
+          count=$(find release-assets -type f -name 'flaresolverr_*' | wc -l)
+          if [ "$count" -ne 2 ]; then
+            echo "Expected 2 release binaries, found $count"
+            find release-assets -type f -print
+            exit 1
+          fi
+          ls -lh release-assets
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.resolve-release.outputs.tag }}
+          files: release-assets/flaresolverr_*
+          overwrite_files: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

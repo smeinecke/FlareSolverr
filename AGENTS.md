@@ -53,6 +53,12 @@ npm run build
 - Frozen Linux multiprocessing is import-order-sensitive: `multiprocessing.freeze_support()` in `flaresolverr.py` must run before vendored `undetected_chromedriver` imports. Python 3.14 uses forkserver/resource-tracker helpers that re-enter the frozen executable; reaching the hook only inside the `__main__` block is too late and recursively respawns the server.
 - Custom Chromium auto-detection must use `.stealth-patched` adjacent to the browser/driver actually being launched (resolving symlinks). Do not key it to a hard-coded host path such as `/opt/chromium`: a host extraction can otherwise make a stock PyInstaller package run the wrong startup path.
 
+## CI release automation
+
+- `.github/workflows/backend-updates.yml` runs daily and compares the newest Chromium stable version with the `org.opencontainers.image.version` label of `ghcr.io/smeinecke/chromium-stealth:latest`. It dispatches `build-chromium-selfhosted.yml` only when the image is behind and avoids duplicate dispatches while a master build is queued or running.
+- `build-chromium-selfhosted.yml` has no independent schedule. Master builds publish production tags and directly dispatch `release-docker.yml` (`refresh_latest_release=true`) plus `refresh-release-binaries.yml`; non-master builds get `-dev-<sha>` tags unless `publish_production_tags` is explicitly enabled, so experimental branches cannot overwrite `:latest` by accident.
+- `refresh-release-binaries.yml` intentionally overwrites the Linux/Windows assets on the latest release. It builds the release tag source and overlays the default-branch `build_package.py` only when the release is too old to contain dynamic stock-Chromium snapshot resolution.
+
 ## Failure diagnostics
 
 - Challenge/resolve timeouts raise `ChallengeError` with a `details` object: `failureKind` (`challenge_timeout`, `challenge_denied`, `nav_error`, `browser_crash`, `solver_timeout`) plus bounded evidence — final document status/`cf-mitigated`/`cf-ray`/redirect chain from the performance log, `_cf_chl_opt` fields, cookie names (never values), browser/driver versions, launch args, screenshot.

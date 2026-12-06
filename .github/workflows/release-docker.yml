@@ -13,6 +13,11 @@ on:
         description: "Docker image tag (default: unstable)"
         required: false
         default: "unstable"
+      refresh_latest_release:
+        description: "Rebuild and publish the latest release instead of an unstable master build"
+        required: false
+        type: boolean
+        default: false
   # Rebuild the latest release weekly so the image picks up Chromium and Debian security fixes
   schedule:
     - cron: "0 4 * * 1"
@@ -52,7 +57,7 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - name: Find latest release
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh_latest_release)
         env:
           GH_TOKEN: ${{ github.token }}
         run: echo RELEASE_TAG=$(gh release view --repo ${{ github.repository }} --json tagName --jq .tagName) >> $GITHUB_ENV
@@ -74,8 +79,8 @@ jobs:
           tags: |
             type=semver,pattern={{version}},prefix=v,value=${{ env.RELEASE_TAG || github.ref_name }}
             type=ref,event=pr
-            type=raw,value=unstable,enable=${{ (github.ref == 'refs/heads/master' && github.event_name != 'schedule') || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'master') }}
-            type=raw,value=${{ inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=unstable,enable=${{ (github.event_name == 'workflow_dispatch' && !inputs.refresh_latest_release) || (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Python Code Checks' && github.event.workflow_run.head_branch == 'master') }}
+            type=raw,value=${{ inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' && !inputs.refresh_latest_release }}
           flavor: |
             latest=auto
 
@@ -133,7 +138,7 @@ jobs:
     needs: build-docker-images
     steps:
       - name: Find latest release
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh_latest_release)
         env:
           GH_TOKEN: ${{ github.token }}
         run: echo RELEASE_TAG=$(gh release view --repo ${{ github.repository }} --json tagName --jq .tagName) >> $GITHUB_ENV
@@ -157,8 +162,8 @@ jobs:
           tags: |
             type=semver,pattern={{version}},prefix=v,value=${{ env.RELEASE_TAG || github.ref_name }}
             type=ref,event=pr
-            type=raw,value=unstable,enable=${{ (github.ref == 'refs/heads/master' && github.event_name != 'schedule') || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'master') }}
-            type=raw,value=${{ inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=unstable,enable=${{ (github.event_name == 'workflow_dispatch' && !inputs.refresh_latest_release) || (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Python Code Checks' && github.event.workflow_run.head_branch == 'master') }}
+            type=raw,value=${{ inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' && !inputs.refresh_latest_release }}
           flavor: |
             latest=auto
 

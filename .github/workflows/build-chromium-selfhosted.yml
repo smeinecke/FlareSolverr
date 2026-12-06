@@ -11,8 +11,6 @@ name: Build Custom Chromium (Self-Hosted Runner)
 # Version upgrade: gclient sync only (no full re-fetch).
 
 on:
-  schedule:
-    - cron: '0 6 * * 0'
   workflow_dispatch:
     inputs:
       chromium_version:
@@ -26,6 +24,11 @@ on:
         default: false
       webdriver_absent:
         description: 'Patch 2 ablation variant: navigator.webdriver absent entirely (tagged -wdabsent)'
+        required: false
+        type: boolean
+        default: false
+      publish_production_tags:
+        description: 'Push production tags instead of a dev-suffixed tag (automatic on master)'
         required: false
         type: boolean
         default: false
@@ -192,6 +195,8 @@ jobs:
           # Variant builds push to a separate tag so they never overwrite
           # :latest / :latest-amd64 of the default build.
           TAG_SUFFIX: ${{ inputs.webdriver_absent && '-wdabsent' || '' }}
+          PUBLISH_PRODUCTION_TAGS: ${{ github.ref_name == 'master' || inputs.publish_production_tags }}
+          PROMOTE_LATEST: ${{ !inputs.webdriver_absent && (github.ref_name == 'master' || inputs.publish_production_tags) }}
         run: |
           mkdir -p /tmp/chromium-bin/opt/chromium
           cd "${{ env.CHROMIUM_ROOT }}/src/out/Release"
@@ -212,16 +217,48 @@ jobs:
           python3 "${{ github.workspace }}/chromium-patches/patches/apply.py" \
             --write-manifest /tmp/chromium-bin/opt/chromium/.stealth-manifest.json
 
+          tags=()
+          if [ "$PUBLISH_PRODUCTION_TAGS" = "true" ]; then
+            version_tag="$CHROMIUM_VERSION$TAG_SUFFIX"
+          else
+            version_tag="$CHROMIUM_VERSION$TAG_SUFFIX-dev-${GITHUB_SHA:0:7}"
+          fi
+          tags+=("${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:$version_tag")
+          if [ "$PROMOTE_LATEST" = "true" ]; then
+            tags+=("${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest")
+            tags+=("${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest-amd64")
+          fi
+
+          tag_args=()
+          for image in "${tags[@]}"; do
+            tag_args+=( -t "$image" )
+          done
+
+          echo "Publishing image tags:"
+          printf '  %s\n' "${tags[@]}"
           docker build \
             --build-arg CHROMIUM_VERSION="$CHROMIUM_VERSION" \
-            -t "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:$CHROMIUM_VERSION$TAG_SUFFIX" \
-            ${{ inputs.webdriver_absent && '' || format('-t "{0}/{1}:latest" -t "{0}/{1}:latest-amd64"', env.REGISTRY, env.IMAGE_NAME) }} \
+            "${tag_args[@]}" \
             -f "${{ github.workspace }}/chromium-patches/Dockerfile.runtime" \
             /tmp/chromium-bin
 
-          docker push "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:$CHROMIUM_VERSION$TAG_SUFFIX"
-          if [ "${{ inputs.webdriver_absent }}" != "true" ]; then
-            docker push "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
-            docker push "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest-amd64"
-          fi
+          for image in "${tags[@]}"; do
+            docker push "$image"
+          done
           rm -rf /tmp/chromium-bin
+
+  dispatch-refresh:
+    name: Dispatch release artifact refresh
+    needs: build
+    if: github.ref_name == 'master' && !inputs.webdriver_absent
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Dispatch refresh workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run release-docker.yml --repo "${{ github.repository }}" --ref master -f refresh_latest_release=true
+          gh workflow run refresh-release-binaries.yml --repo "${{ github.repository }}" --ref master
