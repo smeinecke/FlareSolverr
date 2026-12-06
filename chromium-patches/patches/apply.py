@@ -34,6 +34,7 @@ PATCH_IDS = [
     "input-timing",  # Patch 15: CDP input timestamp perturbation (opt-in)
     "input-fidelity",  # Patch 16: input fidelity fixes (opt-in)
     "storage-quota",  # Patch 17: storage quota normalization (opt-in)
+    "screen-avail",  # Patch 18: screen.availWidth/availHeight work-area override
 ]
 
 
@@ -749,6 +750,7 @@ class PatchApplier:
         self._patch_input_timing()
         self._patch_input_fidelity()
         self._patch_storage_quota()
+        self._patch_screen_avail()
 
     def _patch_input_timing(self) -> None:
         # ------------------------------------------------------------------
@@ -972,6 +974,181 @@ class PatchApplier:
 
 
 
+    def _patch_screen_avail(self) -> None:
+        # ------------------------------------------------------------------
+        # Patch 18: screen.availWidth/availHeight work-area override via
+        # --stealth-screen-avail-size=<w>,<h> (issue #196).
+        #
+        # Every other geometry surface has a configuration channel
+        # (--window-size, CDP Emulation.setDeviceMetricsOverride), but the
+        # avail* work-area values do not - the CDP override carries no avail
+        # parameters. The runtime derives the work area from the coherent
+        # hardware profile (screen height minus desktop panel) and passes it
+        # here so screen.availHeight == screen.height - panel like a real
+        # paneled desktop. Without the switch the values are stock.
+        # ------------------------------------------------------------------
+        print("Patch 18: screen.availWidth/availHeight + deviceMemory with --stealth-screen-avail-size/--stealth-device-memory")
+
+        # Forward the switch to renderer processes (Screen::avail* is
+        # resolved in the renderer). The anchor matches the forwarding list
+        # after Patch 17 added its entries.
+        self.patch(
+            "content/browser/renderer_host/render_process_host_impl.cc",
+            (
+                '      "stealth-input-fidelity",\n'
+                '      "stealth-storage-quota",\n'
+                '      "stealth-profile-seed",\n'
+                "\n"
+                "      switches::kWebRtcMaxCaptureFramerate,"
+            ),
+            (
+                '      "stealth-input-fidelity",\n'
+                '      "stealth-storage-quota",\n'
+                '      "stealth-profile-seed",\n'
+                '      "stealth-screen-avail-size",\n'
+                '      "stealth-device-memory",\n'
+                "\n"
+                "      switches::kWebRtcMaxCaptureFramerate,"
+            ),
+            "forward stealth-screen-avail-size and stealth-device-memory to renderer process command line",
+        )
+
+        self.add_include(
+            "third_party/blink/renderer/core/frame/screen.cc",
+            '#include "base/command_line.h"',
+            after_patterns=[
+                '#include "base/command_line.h"',
+                '#include "base/numerics/safe_conversions.h"',
+            ],
+        )
+        self.add_include(
+            "third_party/blink/renderer/core/frame/screen.cc",
+            '#include "base/strings/string_number_conversions.h"',
+            after_patterns=[
+                '#include "base/strings/string_number_conversions.h"',
+                '#include "base/command_line.h"',
+            ],
+        )
+
+        # Verified upstream shape (chromium 159.0.8154.59 screen.cc):
+        #   int Screen::availWidth() const {
+        #     if (!DomWindow())
+        #       return 0;
+        #     return GetRect(/*available=*/true).width();
+        #   }
+        self.patch(
+            "third_party/blink/renderer/core/frame/screen.cc",
+            (
+                "int Screen::availWidth() const {\n"
+                "  if (!DomWindow())\n"
+                "    return 0;\n"
+                "  return GetRect(/*available=*/true).width();\n"
+                "}"
+            ),
+            (
+                "int Screen::availWidth() const {\n"
+                "  if (!DomWindow())\n"
+                "    return 0;\n"
+                "  static const int stealth_avail_width = []() -> int {\n"
+                "    const std::string value =\n"
+                "        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
+                "            \"stealth-screen-avail-size\");\n"
+                "    const size_t comma = value.find(',');\n"
+                "    int width = 0;\n"
+                "    if (comma != std::string::npos)\n"
+                "      base::StringToInt(value.substr(0, comma), &width);\n"
+                "    return width;\n"
+                "  }();\n"
+                "  if (stealth_avail_width > 0)\n"
+                "    return stealth_avail_width;\n"
+                "  return GetRect(/*available=*/true).width();\n"
+                "}"
+            ),
+            "override screen.availWidth with --stealth-screen-avail-size width",
+        )
+
+        self.patch(
+            "third_party/blink/renderer/core/frame/screen.cc",
+            (
+                "int Screen::availHeight() const {\n"
+                "  if (!DomWindow())\n"
+                "    return 0;\n"
+                "  return GetRect(/*available=*/true).height();\n"
+                "}"
+            ),
+            (
+                "int Screen::availHeight() const {\n"
+                "  if (!DomWindow())\n"
+                "    return 0;\n"
+                "  static const int stealth_avail_height = []() -> int {\n"
+                "    const std::string value =\n"
+                "        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
+                "            \"stealth-screen-avail-size\");\n"
+                "    const size_t comma = value.find(',');\n"
+                "    int height = 0;\n"
+                "    if (comma != std::string::npos)\n"
+                "      base::StringToInt(value.substr(comma + 1), &height);\n"
+                "    return height;\n"
+                "  }();\n"
+                "  if (stealth_avail_height > 0)\n"
+                "    return stealth_avail_height;\n"
+                "  return GetRect(/*available=*/true).height();\n"
+                "}"
+            ),
+            "override screen.availHeight with --stealth-screen-avail-size height",
+        )
+
+        # deviceMemory: Chromium exposes the host's real physical memory
+        # (power-of-two quantized, NOT capped at 8 - a 32GB host reports 32),
+        # which contradicts low-core laptop profiles. The reference patches
+        # this surface (fixed at 8); this implementation carries the coherent
+        # profile RAM class verbatim. Verified upstream shape (chromium
+        # 159.0.8154.59 navigator_device_memory.cc). Note the Device-Memory
+        # client hint header is a separate surface not covered here, matching
+        # the reference's patch-site choice.
+        self.add_include(
+            "third_party/blink/renderer/core/frame/navigator_device_memory.cc",
+            '#include "base/command_line.h"',
+            after_patterns=[
+                '#include "base/command_line.h"',
+                '#include "third_party/blink/public/common/device_memory/approximated_device_memory.h"',
+            ],
+        )
+        self.add_include(
+            "third_party/blink/renderer/core/frame/navigator_device_memory.cc",
+            '#include "base/strings/string_number_conversions.h"',
+            after_patterns=[
+                '#include "base/strings/string_number_conversions.h"',
+                '#include "base/command_line.h"',
+            ],
+        )
+        self.patch(
+            "third_party/blink/renderer/core/frame/navigator_device_memory.cc",
+            (
+                "float NavigatorDeviceMemory::deviceMemory() const {\n"
+                "  return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();\n"
+                "}"
+            ),
+            (
+                "float NavigatorDeviceMemory::deviceMemory() const {\n"
+                "  static const double stealth_device_memory = []() -> double {\n"
+                "    const std::string value =\n"
+                "        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
+                "            \"stealth-device-memory\");\n"
+                "    double memory_gb = 0.0;\n"
+                "    if (!value.empty())\n"
+                "      memory_gb = base::StringToDouble(value);\n"
+                "    return memory_gb;\n"
+                "  }();\n"
+                "  if (stealth_device_memory > 0.0)\n"
+                "    return static_cast<float>(stealth_device_memory);\n"
+                "  return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();\n"
+                "}"
+            ),
+            "override navigator.deviceMemory with --stealth-device-memory",
+        )
+
+
     def _patch_storage_quota(self) -> None:
         # ------------------------------------------------------------------
         # Patch 17 (opt-in): storage quota normalization, reproducing the
@@ -983,10 +1160,11 @@ class PatchApplier:
         # the real disk-derived value - container/VM environments otherwise
         # expose unusual small or huge quotas that leak the environment.
         # The reference derives a per-seed deterministic value in the
-        # 400-600MiB range; this implementation covers the explicit-override
-        # behavior exactly and uses a fixed in-range default when the switch
-        # is bare. Per-seed variance is deferred to the coherent-seed
-        # architecture work - documented deviation.
+        # 400-600MiB range from the master seed; the bare switch reproduces
+        # that derivation byte-exactly (city64 of the decimal seed plus the
+        # storagequota salt, low 32 bits scaled into range) when
+        # --stealth-profile-seed is present, and falls back to the fixed
+        # in-range default without one.
         # Legacy quota callbacks and the IndexedDB backing-store estimate are
         # not covered (v1 covers the primary navigator.storage.estimate()
         # surface only).
@@ -1005,10 +1183,11 @@ class PatchApplier:
             (
                 '      "stealth-input-fidelity",\n'
                 '      "stealth-storage-quota",\n'
+                '      "stealth-profile-seed",\n'
                 "\n"
                 "      switches::kWebRtcMaxCaptureFramerate,"
             ),
-            "forward stealth-storage-quota to renderer process command line",
+            "forward stealth-storage-quota and stealth-profile-seed to renderer process command line",
         )
 
         self.add_include(
@@ -1036,19 +1215,91 @@ class PatchApplier:
                 "    static const base::CommandLine* stealth_cmdline =\n"
                 "        base::CommandLine::ForCurrentProcess();\n"
                 "    if (stealth_cmdline->HasSwitch(\"stealth-storage-quota\")) {\n"
-                "      // Reference quota normalization: explicit value is in\n"
-                "      // MiB and exact; the bare switch uses a fixed\n"
-                "      // deterministic default inside the reference's\n"
-                "      // 400-600MiB range (per-seed variance deferred).\n"
                 "      int64_t quota_mb = 0;\n"
-                "      if (!base::StringToInt64(\n"
+                "      if (base::StringToInt64(\n"
                 "              stealth_cmdline->GetSwitchValueASCII(\n"
                 "                  \"stealth-storage-quota\"),\n"
-                "              &quota_mb) ||\n"
-                "          quota_mb <= 0) {\n"
-                "        quota_mb = 503;\n"
+                "              &quota_mb) &&\n"
+                "          quota_mb > 0) {\n"
+                "        // Explicit value in MiB: exact, takes precedence over\n"
+                "        // the seed (issue #196 precedence rule).\n"
+                "        effective_quota = quota_mb << 20;\n"
+                "      } else {\n"
+                "        // Bare switch: derive the in-range value from the\n"
+                "        // master profile seed so it varies coherently per\n"
+                "        // browser identity. The construction reproduces the\n"
+                "        // reference binary byte-exactly (verified: seed 12345\n"
+                "        // -> 527953376, seed 54321 -> 594197555):\n"
+                "        // city64(str(seed) + \"storagequota\") low 32 bits,\n"
+                "        // scaled into 400-600MiB. city64 is the libc++\n"
+                "        // std::__murmur2_or_cityhash<uint64_t,64> flavor.\n"
+                "        static const int64_t stealth_seed_quota = []() -> int64_t {\n"
+                "          const base::CommandLine* cmd =\n"
+                "              base::CommandLine::ForCurrentProcess();\n"
+                "          uint64_t seed = 0;\n"
+                "          if (!cmd->HasSwitch(\"stealth-profile-seed\") ||\n"
+                "              !base::StringToUint64(\n"
+                "                  cmd->GetSwitchValueASCII(\"stealth-profile-seed\"),\n"
+                "                  &seed)) {\n"
+                "            return -1;\n"
+                "          }\n"
+                "          const std::string input =\n"
+                "              base::NumberToString(seed) + \"storagequota\";\n"
+                "          const char* s = input.data();\n"
+                "          const size_t len = input.size();\n"
+                "          const uint64_t k0 = 0xc3a5c85c97cb3127ULL;\n"
+                "          const uint64_t k1 = 0xb492b66fbe98f273ULL;\n"
+                "          const uint64_t k2 = 0x9ae16a3b2f90404fULL;\n"
+                "          const uint64_t k3 = 0xc949d7c7509e6557ULL;\n"
+                "          auto fetch64 = [](const char* q) -> uint64_t {\n"
+                "            uint64_t r = 0;\n"
+                "            for (int i = 0; i < 8; i++)\n"
+                "              r |= static_cast<uint64_t>(\n"
+                "                       static_cast<uint8_t>(q[i]))\n"
+                "                   << (8 * i);\n"
+                "            return r;\n"
+                "          };\n"
+                "          auto rotate = [](uint64_t val, int shift) -> uint64_t {\n"
+                "            return shift == 0 ? val\n"
+                "                              : ((val >> shift) | (val << (64 - shift)));\n"
+                "          };\n"
+                "          auto hash_len_16 = [](uint64_t u, uint64_t v) -> uint64_t {\n"
+                "            const uint64_t mul = 0x9ddfea08eb382d69ULL;\n"
+                "            uint64_t a = (u ^ v) * mul;\n"
+                "            a ^= (a >> 47);\n"
+                "            uint64_t b = (v ^ a) * mul;\n"
+                "            b ^= (b >> 47);\n"
+                "            b *= mul;\n"
+                "            return b;\n"
+                "          };\n"
+                "          uint64_t hash;\n"
+                "          if (len <= 16) {\n"
+                "            // len 13-16 for seeds up to 9999; shorter inputs\n"
+                "            // are impossible by construction.\n"
+                "            const uint64_t a = fetch64(s);\n"
+                "            const uint64_t b = fetch64(s + len - 8);\n"
+                "            hash = hash_len_16(a, rotate(b + len, len)) ^ b;\n"
+                "          } else {\n"
+                "            // len 17-32 (20 seed digits + 12 salt max).\n"
+                "            const uint64_t a = fetch64(s) * k1;\n"
+                "            const uint64_t b = fetch64(s + 8);\n"
+                "            const uint64_t c = fetch64(s + len - 8) * k2;\n"
+                "            const uint64_t d = fetch64(s + len - 16) * k0;\n"
+                "            hash = hash_len_16(\n"
+                "                rotate(a - b, 43) + rotate(c, 30) + d,\n"
+                "                a + rotate(b ^ k3, 20) - c + len);\n"
+                "          }\n"
+                "          const uint32_t h32 =\n"
+                "              static_cast<uint32_t>(hash & 0xffffffffu);\n"
+                "          return 419430400 + static_cast<int64_t>(\n"
+                "                                 (static_cast<uint64_t>(h32) *\n"
+                "                                  209715200ULL) >>\n"
+                "                                 32);\n"
+                "        }();\n"
+                "        effective_quota =\n"
+                "            stealth_seed_quota >= 0 ? stealth_seed_quota\n"
+                "                                    : (int64_t{503} << 20);\n"
                 "      }\n"
-                "      effective_quota = quota_mb << 20;\n"
                 "    }\n"
                 "  }\n"
                 "  estimate->setQuota(effective_quota);"

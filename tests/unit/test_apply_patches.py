@@ -311,6 +311,13 @@ def test_storage_quota_forwards_switch(quota_tree):
     assert out.index('"stealth-input-fidelity",') < out.index('"stealth-storage-quota",')
 
 
+def test_storage_quota_forwards_seed_switch(quota_tree):
+    _run_quota()
+    out = (quota_tree / RPH_REL).read_text()
+    assert '"stealth-profile-seed",' in out
+    assert out.index('"stealth-storage-quota",') < out.index('"stealth-profile-seed",')
+
+
 def test_storage_quota_generated_code(quota_tree):
     _run_quota()
     out = (quota_tree / SM_REL).read_text()
@@ -324,12 +331,178 @@ def test_storage_quota_generated_code(quota_tree):
     assert '#include "base/strings/string_number_conversions.h"' in out
 
 
-def test_storage_quota_default_in_range(quota_tree):
+def test_storage_quota_seed_derived_default(quota_tree):
     _run_quota()
     out = (quota_tree / SM_REL).read_text()
-    assert "quota_mb = 503;" in out  # 503 MiB sits inside the reference 400-600MiB range
+    # bare switch derives from --stealth-profile-seed (issue #196) using the
+    # reference-compatible city64 construction; explicit MiB keeps precedence
+    assert 'HasSwitch("stealth-profile-seed")' in out
+    assert "base::StringToUint64(" in out
+    assert '"storagequota"' in out
+    assert "419430400" in out and "209715200" in out
+    # the fixed 503 MiB default survives only as the no-seed fallback
+    assert "int64_t{503} << 20" in out
+    # explicit-value branch still takes precedence over the seed
+    assert "quota_mb << 20" in out
 
 
 def test_storage_quota_missing_anchor_errors(quota_tree):
     (quota_tree / SM_REL).write_text("namespace blink {}\n")
     assert _run_quota().errors >= 1
+
+
+# ---------------------------------------------------------------------------
+# Patch 18 (screen-avail) fixtures and tests
+# ---------------------------------------------------------------------------
+
+SCREEN_REL = "third_party/blink/renderer/core/frame/screen.cc"
+
+# v159 shape of the avail* accessors (verified against the upstream tag).
+SCREEN_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/core/frame/screen.h"
+    #include "base/numerics/safe_conversions.h"
+
+    int Screen::availWidth() const {
+      if (!DomWindow())
+        return 0;
+      return GetRect(/*available=*/true).width();
+    }
+
+    int Screen::availHeight() const {
+      if (!DomWindow())
+        return 0;
+      return GetRect(/*available=*/true).height();
+    }
+    """
+)
+
+# Forwarding-list state after Patch 17 added its entries (production order:
+# input-fidelity, storage-quota, then screen-avail).
+RPH_SNIPPET_18 = (
+    "      // Forward custom stealth switches to renderer processes.\n"
+    '      "stealth-native-ua",\n'
+    '      "stealth-no-media-devices",\n'
+    '      "stealth-input-fidelity",\n'
+    '      "stealth-storage-quota",\n'
+    '      "stealth-profile-seed",\n'
+    "\n"
+    "      switches::kWebRtcMaxCaptureFramerate,\n"
+)
+
+
+NDM_REL = "third_party/blink/renderer/core/frame/navigator_device_memory.cc"
+
+NDM_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/core/frame/navigator_device_memory.h"
+    #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
+
+    namespace blink {
+
+    float NavigatorDeviceMemory::deviceMemory() const {
+      return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
+    }
+
+    }  // namespace blink
+    """
+)
+
+
+@pytest.fixture()
+def avail_tree(tmp_path, monkeypatch):
+    for rel, content in (
+        (SCREEN_REL, SCREEN_SNIPPET),
+        (RPH_REL, RPH_SNIPPET_18),
+        (NDM_REL, NDM_SNIPPET),
+    ):
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _run_avail():
+    applier = apply_module.PatchApplier()
+    applier._patch_screen_avail()
+    return applier
+
+
+def test_screen_avail_applies_cleanly(avail_tree):
+    assert _run_avail().errors == 0
+
+
+def test_screen_avail_idempotent(avail_tree):
+    assert _run_avail().errors == 0
+    assert _run_avail().errors == 0
+
+
+def test_screen_avail_forwards_switch(avail_tree):
+    _run_avail()
+    out = (avail_tree / RPH_REL).read_text()
+    assert '"stealth-screen-avail-size",' in out
+    assert out.index('"stealth-profile-seed",') < out.index('"stealth-screen-avail-size",')
+
+
+def test_screen_avail_generated_width(avail_tree):
+    _run_avail()
+    out = (avail_tree / SCREEN_REL).read_text()
+    assert 'GetSwitchValueASCII(' in out
+    assert '"stealth-screen-avail-size")' in out
+    assert "stealth_avail_width" in out
+    assert "value.substr(0, comma)" in out
+    # stock fallback preserved
+    assert "return GetRect(/*available=*/true).width();" in out
+
+
+def test_screen_avail_generated_height(avail_tree):
+    _run_avail()
+    out = (avail_tree / SCREEN_REL).read_text()
+    assert "stealth_avail_height" in out
+    assert "value.substr(comma + 1)" in out
+    assert "return GetRect(/*available=*/true).height();" in out
+
+
+def test_screen_avail_includes(avail_tree):
+    _run_avail()
+    out = (avail_tree / SCREEN_REL).read_text()
+    assert '#include "base/command_line.h"' in out
+    assert '#include "base/strings/string_number_conversions.h"' in out
+
+
+def test_screen_avail_switch_gated(avail_tree):
+    _run_avail()
+    out = (avail_tree / SCREEN_REL).read_text()
+    # without a positive parsed value the override must not engage
+    assert "if (stealth_avail_width > 0)" in out
+    assert "if (stealth_avail_height > 0)" in out
+
+
+def test_screen_avail_missing_anchor_errors(avail_tree):
+    (avail_tree / SCREEN_REL).write_text("namespace blink {}\n")
+    assert _run_avail().errors >= 1
+
+
+
+def test_device_memory_applies_cleanly(avail_tree):
+    assert _run_avail().errors == 0
+
+
+def test_device_memory_generated_code(avail_tree):
+    _run_avail()
+    out = (avail_tree / NDM_REL).read_text()
+    assert '"stealth-device-memory")' in out
+    assert "base::StringToDouble(value)" in out
+    assert "if (stealth_device_memory > 0.0)" in out
+    # stock fallback preserved
+    assert "return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();" in out
+    assert '#include "base/command_line.h"' in out
+    assert '#include "base/strings/string_number_conversions.h"' in out
+
+
+def test_device_memory_forwards_switch(avail_tree):
+    _run_avail()
+    out = (avail_tree / RPH_REL).read_text()
+    assert '"stealth-device-memory",' in out
+    assert out.index('"stealth-screen-avail-size",') < out.index('"stealth-device-memory",')
