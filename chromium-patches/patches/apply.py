@@ -1200,7 +1200,7 @@ class PatchApplier:
                 "                   << (8 * i);\n"
                 "            return r;\n"
                 "          };\n"
-                "          auto rotate = [](uint64_t val, int shift) -> uint64_t {\n"
+                "          auto rotate = [](uint64_t val, uint64_t shift) -> uint64_t {\n"
                 "            return shift == 0 ? val\n"
                 "                              : ((val >> shift) | (val << (64 - shift)));\n"
                 "          };\n"
