@@ -1011,7 +1011,7 @@ class PatchApplier:
             (
                 "int Screen::availWidth() const {\n"
                 "  if (!DomWindow())\n"
-                "    return 0u;\n"
+                "    return 0;\n"
                 "  static const int stealth_avail_width = []() -> int {\n"
                 "    const std::string value =\n"
                 "        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
@@ -1353,7 +1353,7 @@ class PatchApplier:
             "    // value would hash the same host differently across renderer\n"
             "    // processes of one browser - itself detectable. Production\n"
             "    // launches always carry the profile seed (issue #196).\n"
-            "    return 0;\n"
+            "    return 0u;\n"
             "  }();\n"
             "  return seed;\n"
             "}\n"
