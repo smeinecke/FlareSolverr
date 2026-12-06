@@ -1011,7 +1011,7 @@ class PatchApplier:
             (
                 "int Screen::availWidth() const {\n"
                 "  if (!DomWindow())\n"
-                "    return 0;\n"
+                "    return 0u;\n"
                 "  static const int stealth_avail_width = []() -> int {\n"
                 "    const std::string value =\n"
                 "        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
