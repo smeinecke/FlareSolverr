@@ -1137,7 +1137,7 @@ class PatchApplier:
                 "            \"stealth-device-memory\");\n"
                 "    double memory_gb = 0.0;\n"
                 "    if (!value.empty())\n"
-                "      memory_gb = base::StringToDouble(value);\n"
+                "      base::StringToDouble(value, &memory_gb);\n"
                 "    return memory_gb;\n"
                 "  }();\n"
                 "  if (stealth_device_memory > 0.0)\n"
