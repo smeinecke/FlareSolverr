@@ -1,5 +1,7 @@
 """Unit tests for release package browser snapshot resolution."""
 
+import urllib.parse
+
 import pytest
 
 from flaresolverr import build_package as bp
@@ -23,7 +25,7 @@ def test_resolve_stock_chromium_revision_dynamic(monkeypatch):
 
     def fake_get(url, **kwargs):
         calls.append((url, kwargs))
-        if "chromiumdash.appspot.com" in url:
+        if urllib.parse.urlparse(url).hostname == "chromiumdash.appspot.com":
             return FakeResponse(
                 [
                     {
