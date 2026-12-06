@@ -21,6 +21,7 @@ Run manually with:
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -71,14 +72,14 @@ def _drive(port, switch_enabled, extra=None):
     if not chrome or not os.path.exists(chrome):
         return None
 
-    profile_dir = tempfile.TemporaryDirectory()
+    profile_dir = tempfile.mkdtemp()
     args = [
         chrome,
         "--headless=new",
         "--no-sandbox",
         "--no-first-run",
         "--disable-dev-shm-usage",
-        f"--user-data-dir={profile_dir.name}",
+        f"--user-data-dir={profile_dir}",
         "--remote-debugging-port=0",
         "--remote-allow-origins=*",
         "about:blank",
@@ -88,7 +89,7 @@ def _drive(port, switch_enabled, extra=None):
     proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         # chrome picks an ephemeral debug port and records it in the profile
-        port_file = os.path.join(profile_dir.name, "DevToolsActivePort")
+        port_file = os.path.join(profile_dir, "DevToolsActivePort")
         debug_port = None
         for _ in range(60):
             try:
@@ -144,7 +145,7 @@ def _drive(port, switch_enabled, extra=None):
             proc.wait(5)
         except Exception:
             proc.kill()
-        profile_dir.cleanup()
+        shutil.rmtree(profile_dir, ignore_errors=True)
 
 
 class _ProbeServer:
