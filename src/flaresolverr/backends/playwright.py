@@ -509,6 +509,15 @@ class PlaywrightBrowserContext(BrowserContext):
         self.execute_cdp_cmd("Emulation.setUserAgentOverride", {"userAgent": user_agent})
 
     def apply_proxy(self, proxy: dict[str, Any] | None) -> None:
+        from flaresolverr import utils
+
+        if utils._is_proxy_valid(proxy) and utils.get_config_webrtc_udp_protection():
+            raise RuntimeError(
+                "WebRTC UDP leak protection is enabled but this backend does not support it. "
+                "ICE traffic may bypass the proxy and expose the real host egress. "
+                "Use the default backend, or set STEALTH_WEBRTC_UDP_PROTECTION=0 to accept the leak."
+            )
+
         def _update():
             with self._page_lock:
                 proxy_config: dict[str, str] = {}

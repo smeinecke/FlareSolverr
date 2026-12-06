@@ -4,6 +4,40 @@
 var FLARESOLVERR_PROXY_KEY = "flaresolverrProxy";
 var currentAuth = null;
 
+// WebRTC UDP leak protection. Chromium ICE traffic bypasses HTTP and SOCKS5
+// proxies entirely (measured: STUN binding requests egress direct even when
+// all other traffic transits the proxy), exposing the real host egress in
+// srflx candidates. When a proxy is active we therefore disable non-proxied
+// UDP, which is the only coherent state - chromium never routes ICE UDP
+// through any proxy type. The python launcher rewrites this flag to false
+// in the per-launch extension copy when protection is opted out.
+var FLARESOLVERR_WEBRTC_PROTECTION = true;
+
+/**
+ * Align the WebRTC IP handling policy with the proxy state.
+ * Proxied (fixed_servers): disable non-proxied UDP. Direct: restore default.
+ * Fail-closed: a policy failure is reported as an overall failure so the
+ * caller never proceeds silently unprotected.
+ */
+function applyWebRtcProtection(proxyConfig, done) {
+    if (!FLARESOLVERR_WEBRTC_PROTECTION) {
+        done({ success: true });
+        return;
+    }
+    if (!chrome.privacy || !chrome.privacy.network || !chrome.privacy.network.webRTCIPHandlingPolicy) {
+        done({ success: false, error: "chrome.privacy.network.webRTCIPHandlingPolicy unavailable" });
+        return;
+    }
+    var policy = (proxyConfig && proxyConfig.mode === "fixed_servers") ? "disable_non_proxied_udp" : "default";
+    chrome.privacy.network.webRTCIPHandlingPolicy.set({ value: policy }, function() {
+        if (chrome.runtime.lastError) {
+            done({ success: false, error: "webRTCIPHandlingPolicy: " + chrome.runtime.lastError.message });
+        } else {
+            done({ success: true });
+        }
+    });
+}
+
 /**
  * Apply proxy settings to Chrome.
  * @param {Object} proxyConfig - The proxy configuration object.
@@ -14,9 +48,15 @@ function applyProxyConfig(proxyConfig, callback) {
         function() {
             if (chrome.runtime.lastError) {
                 callback({ success: false, error: chrome.runtime.lastError.message });
-            } else {
-                callback({ success: true });
+                return;
             }
+            applyWebRtcProtection(proxyConfig, function(protectionResult) {
+                if (!protectionResult.success) {
+                    callback({ success: false, error: "proxy applied but WebRTC protection failed: " + protectionResult.error });
+                    return;
+                }
+                callback({ success: true });
+            });
         }
     );
 }

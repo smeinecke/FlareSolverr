@@ -6,7 +6,8 @@
         "proxy",
         "storage",
         "webRequest",
-        "webRequestAuthProvider"
+        "webRequestAuthProvider",
+        "privacy"
     ],
     "host_permissions": [
         "<all_urls>"
