@@ -179,5 +179,79 @@ class TestStorageQuota(unittest.TestCase):
         self.assertNotEqual(ablated, EXPLICIT_1024_BYTES, "ablated arm must not accidentally match the explicit value")
 
 
+class TestStorageQuotaProductionPath(unittest.TestCase):
+    def test_production_path_quota(self):
+        """Read estimate().quota through the real server session pipeline.
+
+        Strict assertions only when STEALTH_STORAGE_QUOTA is set in the test
+        environment - the dedicated CI arm sets it for both the server and
+        the test run, making this end-to-end proof of the env gate ->
+        utils.py -> chrome launch -> patch chain.
+        """
+        base_url = os.environ.get("FLARESOLVERR_URL")
+        if not base_url:
+            self.skipTest("FLARESOLVERR_URL not set")
+        import uuid
+
+        import requests
+
+        session = f"quota-{uuid.uuid4().hex[:8]}"
+        quota = None
+        origin = _HttpOrigin()
+        try:
+            r = requests.post(f"{base_url}/v1", json={"cmd": "sessions.create", "session": session}, timeout=60).json()
+            self.assertEqual(r.get("status"), "ok")
+            # a real http origin is required: opaque origins cannot estimate
+            r = requests.post(
+                f"{base_url}/v1",
+                json={
+                    "cmd": "request.get",
+                    "session": session,
+                    "url": f"http://127.0.0.1:{origin.port}/",
+                    "maxTimeout": 60000,
+                },
+                timeout=90,
+            ).json()
+            requests.post(
+                f"{base_url}/v1",
+                json={
+                    "cmd": "sessions.eval",
+                    "session": session,
+                    "script": "navigator.storage.estimate().then(e => { window.__qres = e.quota; }); return 0;",
+                },
+                timeout=30,
+            ).json()
+            for _ in range(25):
+                r = requests.post(
+                    f"{base_url}/v1",
+                    json={
+                        "cmd": "sessions.eval",
+                        "session": session,
+                        "script": "return String(window.__qres);",
+                    },
+                    timeout=30,
+                ).json()
+                val = (r.get("solution") or {}).get("evalResult")
+                if val and val not in ("undefined", "None"):
+                    quota = int(val)
+                    break
+                time.sleep(0.4)
+        finally:
+            requests.post(f"{base_url}/v1", json={"cmd": "sessions.destroy", "session": session}, timeout=30)
+            origin.stop()
+
+        print(f"\n  production-path quota: {quota}")
+        self.assertIsNotNone(quota, "no quota read through production path")
+
+        quota_env = os.environ.get("STEALTH_STORAGE_QUOTA", "").strip()
+        if not quota_env or not _manifest_has_quota():
+            print("  env/manifest not active - strict assertions skipped")
+            return
+        if quota_env.isdigit() and int(quota_env) > 0 and quota_env.lower() not in ("1", "true"):
+            self.assertEqual(quota, int(quota_env) << 20, "explicit env value must pass through byte-exact")
+        else:
+            self.assertEqual(quota, BARE_DEFAULT_BYTES, "bare env enable must yield the deterministic default")
+
+
 if __name__ == "__main__":
     unittest.main()

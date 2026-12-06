@@ -337,6 +337,7 @@ jobs:
           STEALTH_MODE: standard
           STEALTH_INPUT_TIMING: "1"
           STEALTH_INPUT_FIDELITY: "1"
+          STEALTH_STORAGE_QUOTA: "1024"
         run: |
           nohup uv run python -m flaresolverr.flaresolverr > /tmp/flaresolverr-exp.log 2>&1 &
           for i in {1..90}; do
@@ -368,6 +369,12 @@ jobs:
             echo "ERROR: no chrome process with --stealth-input-timing"
             exit 1
           fi
+          if pgrep -af "stealth-storage-quota" | grep -q chrome; then
+            echo "chrome carries --stealth-storage-quota"
+          else
+            echo "ERROR: no chrome process with --stealth-storage-quota"
+            exit 1
+          fi
           curl -s -X POST http://127.0.0.1:8191/v1 -H 'Content-Type: application/json' \
             -d '{"cmd": "sessions.destroy", "session": "flagcheck"}' > /dev/null
 
@@ -378,8 +385,9 @@ jobs:
           CHROME_EXE_PATH: /tmp/chromium/chrome
           STEALTH_INPUT_TIMING: "1"
           STEALTH_INPUT_FIDELITY: "1"
+          STEALTH_STORAGE_QUOTA: "1024"
         run: |
-          uv run pytest tests/integration/test_input_fidelity.py tests/integration/test_input_timing.py -vv -m integration
+          uv run pytest tests/integration/test_input_fidelity.py tests/integration/test_input_timing.py tests/integration/test_storage_quota.py -vv -m integration
 
       - name: Stop FlareSolverr
         if: always()
