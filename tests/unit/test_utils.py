@@ -881,6 +881,27 @@ class TestChromeOptionsConsolidation:
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["storage-quota"])
         assert not [a for a in options.arguments if a.startswith("--stealth-storage-quota")]
 
+    def test_net_timing_off_by_default(self, monkeypatch):
+        monkeypatch.delenv("STEALTH_NET_TIMING", raising=False)
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["net-timing"])
+        assert "--stealth-net-timing" not in options.arguments
+
+    def test_net_timing_opt_in(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_NET_TIMING", "1")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["net-timing"])
+        assert "--stealth-net-timing" in options.arguments
+
+    def test_net_timing_absent_without_manifest(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_NET_TIMING", "1")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=[])
+        assert "--stealth-net-timing" not in options.arguments
+
+    def test_net_timing_omit_flags_ablation(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_NET_TIMING", "1")
+        monkeypatch.setenv("STEALTH_OMIT_FLAGS", "stealth-net-timing")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["net-timing"])
+        assert "--stealth-net-timing" not in options.arguments
+
     def test_webdriver_false_property_variant(self, monkeypatch):
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["webdriver-false"])
         # False-property variant: property must stay present -> no AutomationControlled removal.
