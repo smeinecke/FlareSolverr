@@ -1,5 +1,6 @@
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,9 @@ import requests
 # Script moved from src/ to src/flaresolverr/; compute repo root once.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+STOCK_CHROMIUM_REVISIONS = {"Win_x64": "1681099", "Linux_x64": "1681097"}
+CHROMIUM_DASH_PLATFORMS = {"Win_x64": "Windows", "Linux_x64": "Linux"}
+
 
 def clean_files():
     for folder in ("build", "dist", "dist_chrome"):
@@ -18,6 +22,60 @@ def clean_files():
             shutil.rmtree(os.path.join(REPO_ROOT, folder))
         except OSError:
             pass
+
+
+def _version_key(version):
+    return tuple(int(part) for part in version.split("."))
+
+
+def _latest_stable_release(platform_name):
+    response = requests.get(
+        f"https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform={platform_name}",
+        timeout=30,
+    )
+    response.raise_for_status()
+    releases = [release for release in response.json() if release.get("version") and release.get("chromium_main_branch_position")]
+    if not releases:
+        raise RuntimeError(f"No Chromium stable releases found for {platform_name}")
+    return max(releases, key=lambda release: _version_key(release["version"]))
+
+
+def _find_snapshot_revision(arch, dl_file, branch_position):
+    response = requests.get(
+        "https://storage.googleapis.com/storage/v1/b/chromium-browser-snapshots/o",
+        params={
+            "maxResults": "1000",
+            "prefix": f"{arch}/",
+            "startOffset": f"{arch}/{branch_position}/",
+            "fields": "items(name)",
+        },
+        timeout=30,
+    )
+    response.raise_for_status()
+    pattern = re.compile(re.escape(arch) + r"/(\d+)/" + re.escape(dl_file) + r"\.zip")
+    for item in response.json().get("items", []):
+        match = pattern.fullmatch(item.get("name", ""))
+        if match and int(match.group(1)) >= branch_position:
+            return match.group(1)
+    raise RuntimeError(f"No {arch} Chromium snapshot found at or after branch position {branch_position}")
+
+
+def resolve_stock_chromium_revision(arch, dl_file):
+    override = os.environ.get("PACKAGE_CHROMIUM_REVISION", "").strip()
+    if override:
+        if not override.isdigit():
+            raise ValueError(f"PACKAGE_CHROMIUM_REVISION must be numeric, got {override!r}")
+        print("Using pinned Chromium snapshot revision: " + override)
+        return override
+
+    if os.environ.get("PACKAGE_STOCK_CHROMIUM_PINNED", "").lower() in ("1", "true", "yes"):
+        return STOCK_CHROMIUM_REVISIONS[arch]
+
+    release = _latest_stable_release(CHROMIUM_DASH_PLATFORMS[arch])
+    branch_position = int(release["chromium_main_branch_position"])
+    revision = _find_snapshot_revision(arch, dl_file, branch_position)
+    print(f"Resolved Chromium {release['version']} branch position {branch_position} to snapshot revision {revision}")
+    return revision
 
 
 def download_custom_chromium():
@@ -59,9 +117,9 @@ def download_custom_chromium():
 
 def download_stock_chromium():
     # https://commondatastorage.googleapis.com/chromium-browser-snapshots/index.html?prefix=Linux_x64/
-    revision = "1681099" if os.name == "nt" else "1681097"
     arch = "Win_x64" if os.name == "nt" else "Linux_x64"
     dl_file = "chrome-win" if os.name == "nt" else "chrome-linux"
+    revision = resolve_stock_chromium_revision(arch, dl_file)
     dl_path = os.path.join(REPO_ROOT, "dist_chrome")
     dl_path_folder = os.path.join(dl_path, dl_file)
     dl_path_zip = dl_path_folder + ".zip"

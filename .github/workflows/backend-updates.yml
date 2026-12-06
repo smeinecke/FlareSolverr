@@ -1,0 +1,62 @@
+name: Backend Update Check
+
+on:
+  schedule:
+    - cron: "30 5 * * *"
+  workflow_dispatch:
+    inputs:
+      force_chromium_build:
+        description: "Dispatch a Chromium build even if the published image is current"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-update-check
+  cancel-in-progress: false
+
+jobs:
+  chromium:
+    name: Check Chromium backend
+    permissions:
+      contents: read
+      actions: write
+    if: github.repository == 'smeinecke/FlareSolverr'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Compare upstream and published Chromium versions
+        id: check
+        run: |
+          python3 .github/scripts/check_chromium_update.py \
+            --image-repository "${{ github.repository_owner }}/chromium-stealth"
+
+      - name: Check for active Chromium builds
+        id: active
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          queued=$(gh api "repos/${{ github.repository }}/actions/workflows/build-chromium-selfhosted.yml/runs?status=queued&branch=master" --jq '.total_count')
+          in_progress=$(gh api "repos/${{ github.repository }}/actions/workflows/build-chromium-selfhosted.yml/runs?status=in_progress&branch=master" --jq '.total_count')
+          echo "active_runs=$((queued + in_progress))" >> "$GITHUB_OUTPUT"
+          echo "active Chromium builds: $((queued + in_progress))"
+
+      - name: Dispatch Chromium build
+        if: (steps.check.outputs.update_available == 'true' || inputs.force_chromium_build == true) && steps.active.outputs.active_runs == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run build-chromium-selfhosted.yml \
+            --repo "${{ github.repository }}" \
+            --ref master \
+            -f chromium_version="${{ steps.check.outputs.latest_version }}"
+          echo "Dispatched Chromium ${{ steps.check.outputs.latest_version }} build"
+
+      - name: Skip dispatch when a build is already active
+        if: (steps.check.outputs.update_available == 'true' || inputs.force_chromium_build == true) && steps.active.outputs.active_runs != '0'
+        run: echo "A Chromium build for master is already queued or running; not dispatching another one"
