@@ -21,6 +21,8 @@ Run manually with:
 
 import json
 import os
+import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -66,6 +68,50 @@ class _HttpOrigin:
         self.server.shutdown()
 
 
+def _terminate_process_tree(proc):
+    """Terminate chrome and its renderer/zygote children.
+
+    proc.terminate() only signals the main process; the children keep
+    writing into the user-data-dir briefly after it exits, which races the
+    teardown rmtree. Signalling the whole process group (the child is
+    launched as a group leader) avoids that.
+    """
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        proc.terminate()
+    try:
+        proc.wait(5)
+    except Exception:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            proc.kill()
+        try:
+            proc.wait(3)
+        except Exception:
+            pass
+
+
+def _cleanup_profile_dir(path):
+    """Remove the user-data-dir, tolerating stragglers still flushing files.
+
+    A chrome child can outlive the main process by a few hundred ms and
+    recreate entries while rmtree walks the tree, so retry briefly and fall
+    back to a best-effort removal rather than failing the test on a race
+    that has nothing to do with the quota behaviour under test.
+    """
+    for _ in range(15):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            time.sleep(0.2)
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def _read_quota(switch_args):
     """Launch the binary fresh with the given switch list (or None) and
     read navigator.storage.estimate().quota via CDP. None on failure."""
@@ -80,14 +126,14 @@ def _read_quota(switch_args):
     if not chrome or not os.path.exists(chrome):
         return None
 
-    profile_dir = tempfile.TemporaryDirectory()
+    profile_dir = tempfile.mkdtemp()
     args = [
         chrome,
         "--headless=new",
         "--no-sandbox",
         "--no-first-run",
         "--disable-dev-shm-usage",
-        f"--user-data-dir={profile_dir.name}",
+        f"--user-data-dir={profile_dir}",
         "--remote-debugging-port=0",
         "--remote-allow-origins=*",
         "about:blank",
@@ -95,9 +141,11 @@ def _read_quota(switch_args):
     if switch_args:
         for switch_arg in reversed(switch_args):
             args.insert(1, switch_arg)
-    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(
+        args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+    )
     try:
-        port_file = os.path.join(profile_dir.name, "DevToolsActivePort")
+        port_file = os.path.join(profile_dir, "DevToolsActivePort")
         debug_port = None
         for _ in range(60):
             try:
@@ -144,12 +192,8 @@ def _read_quota(switch_args):
         origin.stop()
         return quota
     finally:
-        proc.terminate()
-        try:
-            proc.wait(5)
-        except Exception:
-            proc.kill()
-        profile_dir.cleanup()
+        _terminate_process_tree(proc)
+        _cleanup_profile_dir(profile_dir)
 
 
 def _manifest_has_quota():
