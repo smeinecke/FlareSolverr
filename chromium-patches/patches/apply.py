@@ -32,6 +32,7 @@ PATCH_IDS = [
     "no-media-devices",  # Patch 11: enumerateDevices() -> empty list
     "chromedriver-cdc-removal",  # Patch 12: remove window.cdc_* injection
     "input-timing",  # Patch 15: CDP input timestamp perturbation (opt-in)
+    "input-fidelity",  # Patch 16: input fidelity fixes (opt-in)
 ]
 
 
@@ -745,6 +746,7 @@ class PatchApplier:
         )
 
         self._patch_input_timing()
+        self._patch_input_fidelity()
 
     def _patch_input_timing(self) -> None:
         # ------------------------------------------------------------------
@@ -813,6 +815,157 @@ class PatchApplier:
                 "  }"
             ),
             "reproduce reference CDP input timestamp perturbation with --stealth-input-timing",
+        )
+
+
+
+    def _patch_input_fidelity(self) -> None:
+        # ------------------------------------------------------------------
+        # Patch 16 (opt-in): input fidelity fixes reproducing the reference
+        # binary's CDP input construction, gated on --stealth-input-fidelity.
+        #
+        # Binary evidence (reference proprietary Chromium build): three
+        # separate input-construction patches confirmed dynamically.
+        # (a) Mouse events carry force=quiet-NaN ("pressure unsupported"),
+        #     so blink derives realistic pressure (0.5 pressed / 0 released)
+        #     instead of the exactly-zero pressure stock CDP input produces
+        #     and real hardware never generates.
+        # (b) Keyboard events without an explicit CDP code get a US-layout
+        #     DOM code synthesized, so key='Enter' exposes code='Enter'
+        #     instead of the empty string real keyboards never produce.
+        # (c) The kFromDebugger modifier bit stock Chromium ORs into every
+        #     CDP-dispatched event is masked at the renderer boundary in
+        #     blink::PointerEventFactory::Create. NOTE: no renderer-side
+        #     consumer of this bit exists in stock Chromium, so the strip
+        #     is behavioral binary-parity with the reference rather than a
+        #     measured-effect change; the bit must NOT be stripped at
+        #     injection time because browser-process plumbing (InputEventAck
+        #     handling, aura event routing) depends on it.
+        # Explicit client-provided force/code values always pass through.
+        # ------------------------------------------------------------------
+        print("Patch 16: input fidelity fixes with --stealth-input-fidelity")
+
+        # Forward the switch to renderer processes (needed for part c).
+        self.patch(
+            "content/browser/renderer_host/render_process_host_impl.cc",
+            (
+                '      "stealth-no-media-devices",\n'
+                "\n"
+                "      switches::kWebRtcMaxCaptureFramerate,"
+            ),
+            (
+                '      "stealth-no-media-devices",\n'
+                '      "stealth-input-fidelity",\n'
+                "\n"
+                "      switches::kWebRtcMaxCaptureFramerate,"
+            ),
+            "forward stealth-input-fidelity to renderer process command line",
+        )
+
+        # Part (a): mouse pressure normalization.
+        self.patch(
+            "content/browser/devtools/protocol/input_handler.cc",
+            (
+                "  mouse_event->pointer_type = GetPointerType(pointer_type.value_or(\"\"));\n"
+                "  mouse_event->force = force.value_or(0);"
+            ),
+            (
+                "  mouse_event->pointer_type = GetPointerType(pointer_type.value_or(\"\"));\n"
+                "  mouse_event->force = force.value_or(0);\n"
+                "  {\n"
+                "    static const bool stealth_input_fidelity =\n"
+                "        base::CommandLine::ForCurrentProcess()->HasSwitch(\n"
+                '            "stealth-input-fidelity");\n'
+                "    // Reference input construction: a real mouse reports no\n"
+                "    // pressure channel, so force is quiet NaN and blink\n"
+                "    // derives pressure from button state. Stock CDP input\n"
+                "    // zeroes it, yielding pressure exactly 0 on click.\n"
+                "    if (stealth_input_fidelity && !force.has_value()) {\n"
+                "      mouse_event->force = std::numeric_limits<float>::quiet_NaN();\n"
+                "    }\n"
+                "  }"
+            ),
+            "mouse force quiet-NaN with --stealth-input-fidelity",
+        )
+
+        # Part (b): DOM code synthesis for keyboard events.
+        self.add_include(
+            "content/browser/devtools/protocol/input_handler.cc",
+            '#include "ui/events/keycodes/keyboard_code_conversion.h"',
+            after_patterns=[
+                '#include "ui/events/keycodes/keyboard_code_conversion.h"',
+                '#include "ui/events/keycodes/dom/keycode_converter.h"',
+            ],
+        )
+        self.patch(
+            "content/browser/devtools/protocol/input_handler.cc",
+            (
+                "  if (key.has_value()) {\n"
+                "    event.dom_key =\n"
+                "        static_cast<int>(ui::KeycodeConverter::KeyStringToDomKey(key.value()));\n"
+                "  }\n"
+            ),
+            (
+                "  if (key.has_value()) {\n"
+                "    event.dom_key =\n"
+                "        static_cast<int>(ui::KeycodeConverter::KeyStringToDomKey(key.value()));\n"
+                "  }\n"
+                "  {\n"
+                "    static const bool stealth_input_fidelity =\n"
+                "        base::CommandLine::ForCurrentProcess()->HasSwitch(\n"
+                '            "stealth-input-fidelity");\n'
+                "    // Reference input construction: physical keyboards always\n"
+                "    // produce a DOM code. When the CDP client omits it,\n"
+                "    // synthesize the US-layout code from the key. Explicit\n"
+                "    // client-provided code values always win. Unlike the\n"
+                "    // reference (text-absent path only) this applies to all\n"
+                "    // keys, matching real hardware for text-producing keys.\n"
+                "    if (stealth_input_fidelity && !code.has_value() &&\n"
+                "        key.has_value()) {\n"
+                "      event.dom_code = static_cast<int>(\n"
+                "          ui::UsLayoutDomKeyToDomCode(\n"
+                "              static_cast<ui::DomKey>(event.dom_key)));\n"
+                "    }\n"
+                "  }\n"
+            ),
+            "synthesize DOM code with --stealth-input-fidelity",
+        )
+
+        # Part (c): strip kFromDebugger at the renderer boundary.
+        self.add_include(
+            "third_party/blink/renderer/core/events/pointer_event_factory.cc",
+            '#include "base/command_line.h"',
+            after_patterns=[
+                '#include "base/command_line.h"',
+                '#include "base/notreached.h"',
+            ],
+        )
+        self.patch(
+            "third_party/blink/renderer/core/events/pointer_event_factory.cc",
+            (
+                "  UIEventWithKeyState::SetFromWebInputEventModifiers(\n"
+                "      pointer_event_init,\n"
+                "      static_cast<WebInputEvent::Modifiers>(web_pointer_event.GetModifiers()));"
+            ),
+            (
+                "  {\n"
+                "    static const bool stealth_input_fidelity =\n"
+                "        base::CommandLine::ForCurrentProcess()->HasSwitch(\n"
+                '            "stealth-input-fidelity");\n'
+                "    // Reference renderer-boundary strip: CDP-dispatched input\n"
+                "    // carries WebInputEvent::kFromDebugger (bit 23). Mask it\n"
+                "    // here so DOM-visible events are indistinguishable from\n"
+                "    // OS-originated input for any logic keyed on that bit.\n"
+                "    int effective_modifiers = web_pointer_event.GetModifiers();\n"
+                "    if (stealth_input_fidelity) {\n"
+                "      effective_modifiers &= ~WebInputEvent::kFromDebugger;\n"
+                "    }\n"
+                "    UIEventWithKeyState::SetFromWebInputEventModifiers(\n"
+                "        pointer_event_init,\n"
+                "        static_cast<WebInputEvent::Modifiers>(effective_modifiers));\n"
+                "  }"
+            ),
+            "mask kFromDebugger in PointerEventFactory::Create with --stealth-input-fidelity",
         )
 
 

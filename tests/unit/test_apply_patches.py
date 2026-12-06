@@ -114,3 +114,137 @@ def test_missing_file_reports_error(tmp_path, monkeypatch):
 
 def test_patch_id_registered():
     assert "input-timing" in apply_module._patch_ids()
+
+
+# ---------------------------------------------------------------------------
+# Patch 16 (input fidelity) fixtures and tests
+# ---------------------------------------------------------------------------
+
+RPH_REL = "content/browser/renderer_host/render_process_host_impl.cc"
+PEF_REL = "third_party/blink/renderer/core/events/pointer_event_factory.cc"
+
+# Post-patch-9 forwarding list state (what patch 16 expects to extend).
+RPH_SNIPPET = (
+    "      // Forward custom stealth switches to renderer processes.\n"
+    '      "stealth-native-ua",\n'
+    '      "stealth-navigator-languages",\n'
+    '      "stealth-viewport-size",\n'
+    '      "stealth-no-media-devices",\n'
+    "\n"
+    "      switches::kWebRtcMaxCaptureFramerate,\n"
+)
+
+# Slices of input_handler.cc covering the force assignment and the key block.
+INPUT_FIDELITY_SNIPPET = textwrap.dedent(
+    """\
+    #include "base/check.h"
+    #include "base/task/single_thread_task_runner.h"
+    #include "ui/events/keycodes/dom/keycode_converter.h"
+
+    void CreateWebMouseEvent() {
+      mouse_event->pointer_type = GetPointerType(pointer_type.value_or(""));
+      mouse_event->force = force.value_or(0);
+      mouse_event->tangential_pressure = tangential_pressure.value_or(0);
+    }
+
+    void DispatchKeyEvent() {
+      if (code.has_value()) {
+        event.dom_code = static_cast<int>(
+            ui::KeycodeConverter::CodeStringToDomCode(code.value()));
+      }
+
+      if (key.has_value()) {
+        event.dom_key =
+            static_cast<int>(ui::KeycodeConverter::KeyStringToDomKey(key.value()));
+      }
+
+    }
+    """
+)
+
+PEF_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/core/events/pointer_event_factory.h"
+    #include "base/notreached.h"
+
+    namespace blink {
+    void Create() {
+      UIEventWithKeyState::SetFromWebInputEventModifiers(
+          pointer_event_init,
+          static_cast<WebInputEvent::Modifiers>(web_pointer_event.GetModifiers()));
+    }
+    }
+    """
+)
+
+
+@pytest.fixture()
+def fidelity_tree(tmp_path, monkeypatch):
+    for rel, content in (
+        (INPUT_HANDLER_REL, INPUT_FIDELITY_SNIPPET),
+        (RPH_REL, RPH_SNIPPET),
+        (PEF_REL, PEF_SNIPPET),
+    ):
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _run_fidelity():
+    applier = apply_module.PatchApplier()
+    applier._patch_input_fidelity()
+    return applier
+
+
+def test_input_fidelity_applies_cleanly(fidelity_tree):
+    applier = _run_fidelity()
+    assert not applier.errors
+
+
+def test_input_fidelity_forwards_switch(fidelity_tree):
+    _run_fidelity()
+    out = (fidelity_tree / RPH_REL).read_text()
+    assert '"stealth-input-fidelity",' in out
+    assert out.index('"stealth-no-media-devices",') < out.index('"stealth-input-fidelity",')
+
+
+def test_input_fidelity_pressure_nan(fidelity_tree):
+    _run_fidelity()
+    out = (fidelity_tree / INPUT_HANDLER_REL).read_text()
+    assert "std::numeric_limits<float>::quiet_NaN()" in out
+    # explicit client force must pass through: value_or(0) assignment preserved
+    assert "mouse_event->force = force.value_or(0);" in out
+    assert "!force.has_value()" in out
+
+
+def test_input_fidelity_dom_code(fidelity_tree):
+    _run_fidelity()
+    out = (fidelity_tree / INPUT_HANDLER_REL).read_text()
+    assert "ui::UsLayoutDomKeyToDomCode(" in out
+    assert '!code.has_value()' in out
+    assert '#include "ui/events/keycodes/keyboard_code_conversion.h"' in out
+
+
+def test_input_fidelity_debugger_bit_strip(fidelity_tree):
+    _run_fidelity()
+    out = (fidelity_tree / PEF_REL).read_text()
+    assert "effective_modifiers &= ~WebInputEvent::kFromDebugger;" in out
+    assert '#include "base/command_line.h"' in out
+    # strip must be switch-gated
+    assert "stealth-input-fidelity" in out
+
+
+def test_input_fidelity_switch_gated(fidelity_tree):
+    _run_fidelity()
+    out = (fidelity_tree / INPUT_HANDLER_REL).read_text()
+    # every injection block checks the switch
+    assert out.count('HasSwitch(\n            "stealth-input-fidelity")') == 2
+
+
+def test_input_fidelity_missing_anchor_errors(fidelity_tree):
+    target = fidelity_tree / PEF_REL
+    target.write_text("namespace blink {}\n")
+    applier = _run_fidelity()
+    assert applier.errors >= 1
