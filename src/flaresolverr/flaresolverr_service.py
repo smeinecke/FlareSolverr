@@ -1595,6 +1595,10 @@ def _build_challenge_result(
     if privatecaptcha_token:
         challenge_res.privatecaptcha_token = privatecaptcha_token
         driver._flaresolverr_privatecaptcha_token = None  # pyright: ignore[reportAttributeAccessIssue]
+    altcha_payload = getattr(driver, "_flaresolverr_altcha_payload", None)
+    if altcha_payload:
+        challenge_res.altcha_payload = altcha_payload
+        driver._flaresolverr_altcha_payload = None  # pyright: ignore[reportAttributeAccessIssue]
 
     # postDataRaw stashes the real XHR result on the driver object (immune to
     # later navigation); window globals remain the fallback for flows where

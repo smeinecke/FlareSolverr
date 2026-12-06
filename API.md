@@ -199,7 +199,7 @@ curl 'http://localhost:8191/health?details=true'
       "requestCount": 3,
       "locked": true,
       "stealthMode": "standard",
-      "enabledServices": ["cloudflare", "ddos_guard", "powblock", "fcaptcha", "privatecaptcha"],
+      "enabledServices": ["cloudflare", "ddos_guard", "powblock", "fcaptcha", "privatecaptcha", "altcha"],
       "hasProxy": true,
       "userAgent": "Mozilla/5.0 ...",
       "maxRuntimeSeconds": null,
@@ -231,7 +231,7 @@ This also speeds up the requests since it won't have to launch a new browser ins
 | stealthMode | Optional enum override: `"off"`, `"standard"`, `"csp-safe"`. Preferred over `stealth` for explicit behavior. |
 | userAgent | Optional. Custom browser user agent for the session. |
 | acceptLanguage | Optional. Overrides the global `ACCEPT_LANGUAGE` for this session. Example: `"acceptLanguage": "de-DE,de"`. |
-| enabledServices | Optional. List of challenge services to enable for this session. Default: `["cloudflare", "ddos_guard", "powblock", "fcaptcha", "privatecaptcha"]`. All detected challenges are solved in sequence, not just the first: detection re-runs after each solve, so embedded widgets behind an interstitial gate (e.g. an FCaptcha checkbox on a page that first shows a Cloudflare challenge) are handled in one request. |
+| enabledServices | Optional. List of challenge services to enable for this session. Default: `["cloudflare", "ddos_guard", "powblock", "fcaptcha", "privatecaptcha", "altcha"]`. All detected challenges are solved in sequence, not just the first: detection re-runs after each solve, so embedded widgets behind an interstitial gate (e.g. an FCaptcha checkbox on a page that first shows a Cloudflare challenge) are handled in one request. |
 | sessionMaxRuntime | Optional. Per-session maximum lifetime in seconds. |
 | sessionIdleTimeout | Optional. Per-session idle timeout in seconds. |
 
@@ -588,6 +588,7 @@ Example response from a `request.get`:
     "turnstile_token": "03AGdBq24k3lK7JH2v8uN1T5F...",
     "fcaptcha_token": "eyJhY3Rpb24iOiIiLCJzY29yZSI6MC4yNC...",
     "privatecaptcha_token": "AQABzQUAABAAAAAAAPIdFwAA...",
+    "altcha_payload": "eyJjaGFsbGVuZ2UiOnsicGFyYW1ldGVycyI6ey...",
     "title": "Example Domain",
     "screenshot": "iVBORw0KGgoAAAANSUhEUgAA...",
     "evalResult": "Hello from JS",

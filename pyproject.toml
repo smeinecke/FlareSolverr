@@ -43,6 +43,7 @@ build = [
 ]
 test = [
     "WebTest==3.0.7",
+    "altcha==2.5.0",
     "requests>=2.32.0",
 ]
 # Optional browser backends (DRIVER_BACKEND). seleniumbase is intentionally
