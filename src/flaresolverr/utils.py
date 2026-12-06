@@ -570,6 +570,12 @@ def _custom_chromium_launch_args(effective_stealth_mode: str) -> list[str]:
         # STEALTH_OMIT_FLAGS does not remove it (ablation path).
         if os.environ.get("STEALTH_INPUT_TIMING", "").lower() in ("1", "true") and _custom_chromium_has_patch("input-timing"):
             stealth_switches.append("--stealth-input-timing")
+        # Patch 16 is opt-in experimental for the same reasons as Patch 15:
+        # input construction fidelity fixes (mouse pressure NaN, DOM code
+        # synthesis, renderer kFromDebugger strip) gated on the binary
+        # manifest with the same omit-flags ablation path.
+        if os.environ.get("STEALTH_INPUT_FIDELITY", "").lower() in ("1", "true") and _custom_chromium_has_patch("input-fidelity"):
+            stealth_switches.append("--stealth-input-fidelity")
         for switch in stealth_switches:
             name = switch.lstrip("-").split("=", 1)[0]
             if name not in omit_flags:
