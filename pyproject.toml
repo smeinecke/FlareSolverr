@@ -23,7 +23,7 @@ classifiers = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "bottle==0.13.4",
+    "bottle==0.13.5",
     "certifi==2026.11.20",
     "func-timeout==4.3.5",
     "packaging==26.4",
