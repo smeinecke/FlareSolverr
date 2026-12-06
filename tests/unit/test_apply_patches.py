@@ -448,7 +448,7 @@ def test_screen_avail_forwards_switch(avail_tree):
 def test_screen_avail_generated_width(avail_tree):
     _run_avail()
     out = (avail_tree / SCREEN_REL).read_text()
-    assert 'GetSwitchValueASCII(' in out
+    assert "GetSwitchValueASCII(" in out
     assert '"stealth-screen-avail-size")' in out
     assert "stealth_avail_width" in out
     assert "value.substr(0, comma)" in out
@@ -484,7 +484,6 @@ def test_screen_avail_missing_anchor_errors(avail_tree):
     assert _run_avail().errors >= 1
 
 
-
 def test_device_memory_applies_cleanly(avail_tree):
     assert _run_avail().errors == 0
 
@@ -493,7 +492,7 @@ def test_device_memory_generated_code(avail_tree):
     _run_avail()
     out = (avail_tree / NDM_REL).read_text()
     assert '"stealth-device-memory")' in out
-    assert "base::StringToDouble(value)" in out
+    assert "base::StringToDouble(value, &memory_gb)" in out
     assert "if (stealth_device_memory > 0.0)" in out
     # stock fallback preserved
     assert "return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();" in out
@@ -506,3 +505,124 @@ def test_device_memory_forwards_switch(avail_tree):
     out = (avail_tree / RPH_REL).read_text()
     assert '"stealth-device-memory",' in out
     assert out.index('"stealth-screen-avail-size",') < out.index('"stealth-device-memory",')
+
+
+# ---------------------------------------------------------------------------
+# Patch 19 (net timing) fixtures and tests
+# ---------------------------------------------------------------------------
+
+PRT_REL = "third_party/blink/renderer/core/timing/performance_resource_timing.cc"
+
+RPH_SNIPPET_19 = (
+    "      // Forward custom stealth switches to renderer processes.\n"
+    '      "stealth-input-fidelity",\n'
+    '      "stealth-storage-quota",\n'
+    '      "stealth-profile-seed",\n'
+    '      "stealth-screen-avail-size",\n'
+    '      "stealth-device-memory",\n'
+    "\n"
+    "      switches::kWebRtcMaxCaptureFramerate,\n"
+)
+
+PRT_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/core/timing/performance_resource_timing.h"
+    #include "base/containers/fixed_flat_set.h"
+
+    namespace blink {
+
+    DOMHighResTimeStamp PerformanceResourceTiming::fetchStart() const {
+      return PerformanceEntry::startTime();
+    }
+
+    DOMHighResTimeStamp PerformanceResourceTiming::domainLookupStart() const {
+      if (!info_->allow_timing_details) {
+        return 0.0;
+      }
+      if (!info_->timing || !info_->timing->connect_timing ||
+          info_->timing->connect_timing->domain_lookup_start.is_null()) {
+        return fetchStart();
+      }
+      return 1.0;
+    }
+
+    DOMHighResTimeStamp PerformanceResourceTiming::domainLookupEnd() const {
+      if (!info_->allow_timing_details) {
+        return 0.0;
+      }
+      if (!info_->timing || !info_->timing->connect_timing ||
+          info_->timing->connect_timing->domain_lookup_end.is_null()) {
+        return domainLookupStart();
+      }
+      return 1.0;
+    }
+
+    DOMHighResTimeStamp PerformanceResourceTiming::connectStart() const {
+      // connectStart includes any DNS time, so we may need to trim that off.
+      base::TimeTicks connect_start = info_->timing->connect_timing->connect_start;
+      if (!info_->timing->connect_timing->domain_lookup_end.is_null()) {
+        connect_start = info_->timing->connect_timing->domain_lookup_end;
+      }
+      return 1.0;
+    }
+
+    }  // namespace blink
+    """
+)
+
+
+@pytest.fixture()
+def nettiming_tree(tmp_path, monkeypatch):
+    for rel, content in (
+        (PRT_REL, PRT_SNIPPET),
+        (RPH_REL, RPH_SNIPPET_19),
+    ):
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _run_nettiming():
+    applier = apply_module.PatchApplier()
+    applier._patch_net_timing()
+    return applier
+
+
+def test_net_timing_applies_cleanly(nettiming_tree):
+    assert _run_nettiming().errors == 0
+
+
+def test_net_timing_forwards_switch(nettiming_tree):
+    _run_nettiming()
+    out = (nettiming_tree / RPH_REL).read_text()
+    assert '"stealth-net-timing",' in out
+
+
+def test_net_timing_generated_helpers(nettiming_tree):
+    _run_nettiming()
+    out = (nettiming_tree / PRT_REL).read_text()
+    assert 'HasSwitch("stealth-net-timing")' in out
+    assert "stealth-profile-seed" in out
+    assert "h = h * 31u" in out
+    assert "(h & 0xff) * 2.5 / 255.0" in out
+    assert "((h >> 8) & 0xff) * 7.5 / 255.0" in out
+    assert "did_reuse_connection" in out
+    assert "KURL url(info.name)" in out
+    assert '#include "base/command_line.h"' in out
+    assert '#include "third_party/blink/renderer/platform/weborigin/kurl.h"' in out
+
+
+def test_net_timing_synthesis_points(nettiming_tree):
+    _run_nettiming()
+    out = (nettiming_tree / PRT_REL).read_text()
+    assert "return fetchStart() + stealth_start;" in out
+    assert "synthesized > connect_end_ms" in out
+    assert "return domainLookupEnd();" in out
+    assert "// a real resolution was recorded - authentic" in out
+
+
+def test_net_timing_missing_anchor_errors(nettiming_tree):
+    (nettiming_tree / PRT_REL).write_text("namespace blink {}\n")
+    assert _run_nettiming().errors >= 1

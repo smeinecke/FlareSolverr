@@ -35,6 +35,7 @@ PATCH_IDS = [
     "input-fidelity",  # Patch 16: input fidelity fixes (opt-in)
     "storage-quota",  # Patch 17: storage quota normalization (opt-in)
     "screen-avail",  # Patch 18: screen.availWidth/availHeight work-area override
+    "net-timing",  # Patch 19: resource-timing DNS synthesis (opt-in)
 ]
 
 
@@ -317,9 +318,7 @@ class PatchApplier:
             # The default leaves the IDL stock (property present), but the
             # file must still be listed so `apply.py --list-files` reverts a
             # previously applied IDL gate on rebuilds.
-            self.patched_files.append(
-                "third_party/blink/renderer/core/frame/navigator_automation_information.idl"
-            )
+            self.patched_files.append("third_party/blink/renderer/core/frame/navigator_automation_information.idl")
             self.patch(
                 "third_party/blink/renderer/core/frame/navigator.cc",
                 (
@@ -751,6 +750,7 @@ class PatchApplier:
         self._patch_input_fidelity()
         self._patch_storage_quota()
         self._patch_screen_avail()
+        self._patch_net_timing()
 
     def _patch_input_timing(self) -> None:
         # ------------------------------------------------------------------
@@ -789,11 +789,7 @@ class PatchApplier:
         )
         self.patch(
             "content/browser/devtools/protocol/input_handler.cc",
-            (
-                "  if (!timestamp.has_value()) {\n"
-                "    return base::TimeTicks::Now();\n"
-                "  }"
-            ),
+            ("  if (!timestamp.has_value()) {\n    return base::TimeTicks::Now();\n  }"),
             (
                 "  if (!timestamp.has_value()) {\n"
                 "    static const bool stealth_input_timing =\n"
@@ -820,8 +816,6 @@ class PatchApplier:
             ),
             "reproduce reference CDP input timestamp perturbation with --stealth-input-timing",
         )
-
-
 
     def _patch_input_fidelity(self) -> None:
         # ------------------------------------------------------------------
@@ -852,29 +846,17 @@ class PatchApplier:
         # Forward the switch to renderer processes (needed for part c).
         self.patch(
             "content/browser/renderer_host/render_process_host_impl.cc",
-            (
-                '      "stealth-no-media-devices",\n'
-                "\n"
-                "      switches::kWebRtcMaxCaptureFramerate,"
-            ),
-            (
-                '      "stealth-no-media-devices",\n'
-                '      "stealth-input-fidelity",\n'
-                "\n"
-                "      switches::kWebRtcMaxCaptureFramerate,"
-            ),
+            ('      "stealth-no-media-devices",\n\n      switches::kWebRtcMaxCaptureFramerate,'),
+            ('      "stealth-no-media-devices",\n      "stealth-input-fidelity",\n\n      switches::kWebRtcMaxCaptureFramerate,'),
             "forward stealth-input-fidelity to renderer process command line",
         )
 
         # Part (a): mouse pressure normalization.
         self.patch(
             "content/browser/devtools/protocol/input_handler.cc",
+            ('  mouse_event->pointer_type = GetPointerType(pointer_type.value_or(""));\n  mouse_event->force = force.value_or(0);'),
             (
-                "  mouse_event->pointer_type = GetPointerType(pointer_type.value_or(\"\"));\n"
-                "  mouse_event->force = force.value_or(0);"
-            ),
-            (
-                "  mouse_event->pointer_type = GetPointerType(pointer_type.value_or(\"\"));\n"
+                '  mouse_event->pointer_type = GetPointerType(pointer_type.value_or(""));\n'
                 "  mouse_event->force = force.value_or(0);\n"
                 "  {\n"
                 "    static const bool stealth_input_fidelity =\n"
@@ -903,12 +885,7 @@ class PatchApplier:
         )
         self.patch(
             "content/browser/devtools/protocol/input_handler.cc",
-            (
-                "  if (key.has_value()) {\n"
-                "    event.dom_key =\n"
-                "        static_cast<int>(ui::KeycodeConverter::KeyStringToDomKey(key.value()));\n"
-                "  }\n"
-            ),
+            ("  if (key.has_value()) {\n    event.dom_key =\n        static_cast<int>(ui::KeycodeConverter::KeyStringToDomKey(key.value()));\n  }\n"),
             (
                 "  if (key.has_value()) {\n"
                 "    event.dom_key =\n"
@@ -972,8 +949,6 @@ class PatchApplier:
             "mask kFromDebugger in PointerEventFactory::Create with --stealth-input-fidelity",
         )
 
-
-
     def _patch_screen_avail(self) -> None:
         # ------------------------------------------------------------------
         # Patch 18: screen.availWidth/availHeight work-area override via
@@ -994,13 +969,7 @@ class PatchApplier:
         # after Patch 17 added its entries.
         self.patch(
             "content/browser/renderer_host/render_process_host_impl.cc",
-            (
-                '      "stealth-input-fidelity",\n'
-                '      "stealth-storage-quota",\n'
-                '      "stealth-profile-seed",\n'
-                "\n"
-                "      switches::kWebRtcMaxCaptureFramerate,"
-            ),
+            ('      "stealth-input-fidelity",\n      "stealth-storage-quota",\n      "stealth-profile-seed",\n\n      switches::kWebRtcMaxCaptureFramerate,'),
             (
                 '      "stealth-input-fidelity",\n'
                 '      "stealth-storage-quota",\n'
@@ -1038,13 +1007,7 @@ class PatchApplier:
         #   }
         self.patch(
             "third_party/blink/renderer/core/frame/screen.cc",
-            (
-                "int Screen::availWidth() const {\n"
-                "  if (!DomWindow())\n"
-                "    return 0;\n"
-                "  return GetRect(/*available=*/true).width();\n"
-                "}"
-            ),
+            ("int Screen::availWidth() const {\n  if (!DomWindow())\n    return 0;\n  return GetRect(/*available=*/true).width();\n}"),
             (
                 "int Screen::availWidth() const {\n"
                 "  if (!DomWindow())\n"
@@ -1052,7 +1015,7 @@ class PatchApplier:
                 "  static const int stealth_avail_width = []() -> int {\n"
                 "    const std::string value =\n"
                 "        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
-                "            \"stealth-screen-avail-size\");\n"
+                '            "stealth-screen-avail-size");\n'
                 "    const size_t comma = value.find(',');\n"
                 "    int width = 0;\n"
                 "    if (comma != std::string::npos)\n"
@@ -1069,13 +1032,7 @@ class PatchApplier:
 
         self.patch(
             "third_party/blink/renderer/core/frame/screen.cc",
-            (
-                "int Screen::availHeight() const {\n"
-                "  if (!DomWindow())\n"
-                "    return 0;\n"
-                "  return GetRect(/*available=*/true).height();\n"
-                "}"
-            ),
+            ("int Screen::availHeight() const {\n  if (!DomWindow())\n    return 0;\n  return GetRect(/*available=*/true).height();\n}"),
             (
                 "int Screen::availHeight() const {\n"
                 "  if (!DomWindow())\n"
@@ -1083,7 +1040,7 @@ class PatchApplier:
                 "  static const int stealth_avail_height = []() -> int {\n"
                 "    const std::string value =\n"
                 "        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
-                "            \"stealth-screen-avail-size\");\n"
+                '            "stealth-screen-avail-size");\n'
                 "    const size_t comma = value.find(',');\n"
                 "    int height = 0;\n"
                 "    if (comma != std::string::npos)\n"
@@ -1124,20 +1081,16 @@ class PatchApplier:
         )
         self.patch(
             "third_party/blink/renderer/core/frame/navigator_device_memory.cc",
-            (
-                "float NavigatorDeviceMemory::deviceMemory() const {\n"
-                "  return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();\n"
-                "}"
-            ),
+            ("float NavigatorDeviceMemory::deviceMemory() const {\n  return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();\n}"),
             (
                 "float NavigatorDeviceMemory::deviceMemory() const {\n"
                 "  static const double stealth_device_memory = []() -> double {\n"
                 "    const std::string value =\n"
                 "        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
-                "            \"stealth-device-memory\");\n"
+                '            "stealth-device-memory");\n'
                 "    double memory_gb = 0.0;\n"
                 "    if (!value.empty())\n"
-                "      memory_gb = base::StringToDouble(value);\n"
+                "      base::StringToDouble(value, &memory_gb);\n"
                 "    return memory_gb;\n"
                 "  }();\n"
                 "  if (stealth_device_memory > 0.0)\n"
@@ -1147,7 +1100,6 @@ class PatchApplier:
             ),
             "override navigator.deviceMemory with --stealth-device-memory",
         )
-
 
     def _patch_storage_quota(self) -> None:
         # ------------------------------------------------------------------
@@ -1175,18 +1127,8 @@ class PatchApplier:
         # resolved in the renderer).
         self.patch(
             "content/browser/renderer_host/render_process_host_impl.cc",
-            (
-                '      "stealth-input-fidelity",\n'
-                "\n"
-                "      switches::kWebRtcMaxCaptureFramerate,"
-            ),
-            (
-                '      "stealth-input-fidelity",\n'
-                '      "stealth-storage-quota",\n'
-                '      "stealth-profile-seed",\n'
-                "\n"
-                "      switches::kWebRtcMaxCaptureFramerate,"
-            ),
+            ('      "stealth-input-fidelity",\n\n      switches::kWebRtcMaxCaptureFramerate,'),
+            ('      "stealth-input-fidelity",\n      "stealth-storage-quota",\n      "stealth-profile-seed",\n\n      switches::kWebRtcMaxCaptureFramerate,'),
             "forward stealth-storage-quota and stealth-profile-seed to renderer process command line",
         )
 
@@ -1214,11 +1156,11 @@ class PatchApplier:
                 "  {\n"
                 "    static const base::CommandLine* stealth_cmdline =\n"
                 "        base::CommandLine::ForCurrentProcess();\n"
-                "    if (stealth_cmdline->HasSwitch(\"stealth-storage-quota\")) {\n"
+                '    if (stealth_cmdline->HasSwitch("stealth-storage-quota")) {\n'
                 "      int64_t quota_mb = 0;\n"
                 "      if (base::StringToInt64(\n"
                 "              stealth_cmdline->GetSwitchValueASCII(\n"
-                "                  \"stealth-storage-quota\"),\n"
+                '                  "stealth-storage-quota"),\n'
                 "              &quota_mb) &&\n"
                 "          quota_mb > 0) {\n"
                 "        // Explicit value in MiB: exact, takes precedence over\n"
@@ -1230,31 +1172,31 @@ class PatchApplier:
                 "        // browser identity. The construction reproduces the\n"
                 "        // reference binary byte-exactly (verified: seed 12345\n"
                 "        // -> 527953376, seed 54321 -> 594197555):\n"
-                "        // city64(str(seed) + \"storagequota\") low 32 bits,\n"
+                '        // city64(str(seed) + "storagequota") low 32 bits,\n'
                 "        // scaled into 400-600MiB. city64 is the libc++\n"
                 "        // std::__murmur2_or_cityhash<uint64_t,64> flavor.\n"
                 "        static const int64_t stealth_seed_quota = []() -> int64_t {\n"
                 "          const base::CommandLine* cmd =\n"
                 "              base::CommandLine::ForCurrentProcess();\n"
                 "          uint64_t seed = 0;\n"
-                "          if (!cmd->HasSwitch(\"stealth-profile-seed\") ||\n"
+                '          if (!cmd->HasSwitch("stealth-profile-seed") ||\n'
                 "              !base::StringToUint64(\n"
-                "                  cmd->GetSwitchValueASCII(\"stealth-profile-seed\"),\n"
+                '                  cmd->GetSwitchValueASCII("stealth-profile-seed"),\n'
                 "                  &seed)) {\n"
                 "            return -1;\n"
                 "          }\n"
                 "          const std::string input =\n"
-                "              base::NumberToString(seed) + \"storagequota\";\n"
+                '              base::NumberToString(seed) + "storagequota";\n'
                 "          const size_t len = input.size();\n"
                 "          const uint64_t k0 = 0xc3a5c85c97cb3127ULL;\n"
                 "          const uint64_t k1 = 0xb492b66fbe98f273ULL;\n"
                 "          const uint64_t k2 = 0x9ae16a3b2f90404fULL;\n"
                 "          const uint64_t k3 = 0xc949d7c7509e6557ULL;\n"
-                "          auto fetch64 = [](const std::string& str, size_t off) -> uint64_t {\n"
+                "          auto fetch64 = [&input](size_t pos) -> uint64_t {\n"
                 "            uint64_t r = 0;\n"
                 "            for (size_t i = 0; i < 8; i++)\n"
                 "              r |= static_cast<uint64_t>(\n"
-                "                       static_cast<uint8_t>(str[off + i]))\n"
+                "                       static_cast<uint8_t>(input.at(pos + i)))\n"
                 "                   << (8 * i);\n"
                 "            return r;\n"
                 "          };\n"
@@ -1275,15 +1217,15 @@ class PatchApplier:
                 "          if (len <= 16) {\n"
                 "            // len 13-16 for seeds up to 9999; shorter inputs\n"
                 "            // are impossible by construction.\n"
-                "            const uint64_t a = fetch64(input, 0);\n"
-                "            const uint64_t b = fetch64(input, len - 8);\n"
-                "            hash = hash_len_16(a, rotate(b + len, len)) ^ b;\n"
+                "            const uint64_t a = fetch64(0);\n"
+                "            const uint64_t b = fetch64(len - 8);\n"
+                "            hash = hash_len_16(a, rotate(b + len, static_cast<int>(len))) ^ b;\n"
                 "          } else {\n"
                 "            // len 17-32 (20 seed digits + 12 salt max).\n"
-                "            const uint64_t a = fetch64(input, 0) * k1;\n"
-                "            const uint64_t b = fetch64(input, 8);\n"
-                "            const uint64_t c = fetch64(input, len - 8) * k2;\n"
-                "            const uint64_t d = fetch64(input, len - 16) * k0;\n"
+                "            const uint64_t a = fetch64(0) * k1;\n"
+                "            const uint64_t b = fetch64(8);\n"
+                "            const uint64_t c = fetch64(len - 8) * k2;\n"
+                "            const uint64_t d = fetch64(len - 16) * k0;\n"
                 "            hash = hash_len_16(\n"
                 "                rotate(a - b, 43) + rotate(c, 30) + d,\n"
                 "                a + rotate(b ^ k3, 20) - c + len);\n"
@@ -1306,6 +1248,262 @@ class PatchApplier:
             "normalize storage estimate quota with --stealth-storage-quota",
         )
 
+    def _patch_net_timing(self) -> None:
+        # ------------------------------------------------------------------
+        # Patch 18 (opt-in): resource-timing DNS synthesis, reproducing the
+        # reference binary's ComputeDnsOffsets behavior, gated on
+        # --stealth-net-timing.
+        #
+        # Binary evidence (reference proprietary Chromium build): per-host
+        # deterministic positive DNS offsets synthesized from a rolling
+        # h*31+c host hash XORed with the fingerprint seed. Measured baseline
+        # (issue #197 evidence): proxied first-contact entries show populated
+        # connect timing with NO DNS phase (null lookup fields, fallback
+        # chain) while direct first-contact shows positive DNS with
+        # connectStart == domainLookupEnd exactly.
+        #
+        # Trigger semantics are deliberately narrow: synthesis fires only
+        # when a real fresh connection exists (connect timing present,
+        # positive connect duration), no DNS phase was recorded, the
+        # connection was not reused, and the host is not an IP literal.
+        # Direct first-contact always records a resolution (fields non-null),
+        # direct reuse/preconnect carries did_reuse_connection, and cache
+        # hits have no connect timing - so none of the legitimate direct
+        # shapes are altered. Documented in the issue evidence comment.
+        # ------------------------------------------------------------------
+        print("Patch 19: resource-timing DNS synthesis with --stealth-net-timing")
+
+        # Forward the switch to renderer processes.
+        self.patch(
+            "content/browser/renderer_host/render_process_host_impl.cc",
+            ('      "stealth-device-memory",\n\n      switches::kWebRtcMaxCaptureFramerate,'),
+            ('      "stealth-device-memory",\n      "stealth-net-timing",\n\n      switches::kWebRtcMaxCaptureFramerate,'),
+            "forward stealth-net-timing to renderer process command line",
+        )
+
+        target = "third_party/blink/renderer/core/timing/performance_resource_timing.cc"
+
+        self.add_include(
+            target,
+            '#include "base/command_line.h"',
+            after_patterns=[
+                '#include "base/command_line.h"',
+                '#include "base/containers/fixed_flat_set.h"',
+            ],
+        )
+        self.add_include(
+            target,
+            '#include "base/strings/string_number_conversions.h"',
+            after_patterns=[
+                '#include "base/strings/string_number_conversions.h"',
+                '#include "base/command_line.h"',
+            ],
+        )
+
+        self.add_include(
+            target,
+            '#include "third_party/blink/renderer/platform/weborigin/kurl.h"',
+            after_patterns=[
+                '#include "third_party/blink/renderer/platform/weborigin/kurl.h"',
+                '#include "base/strings/string_number_conversions.h"',
+            ],
+        )
+
+        self.add_include(
+            target,
+            '#include "third_party/blink/renderer/platform/wtf/text/string_view.h"',
+            after_patterns=[
+                '#include "third_party/blink/renderer/platform/wtf/text/string_view.h"',
+                '#include "third_party/blink/renderer/platform/weborigin/kurl.h"',
+            ],
+        )
+        self.add_include(
+            target,
+            '#include "third_party/blink/renderer/platform/wtf/text/code_point_iterator.h"',
+            after_patterns=[
+                '#include "third_party/blink/renderer/platform/wtf/text/code_point_iterator.h"',
+                '#include "third_party/blink/renderer/platform/wtf/text/string_view.h"',
+            ],
+        )
+
+        # Helper block inserted immediately before the fetchStart definition.
+        helpers = (
+            "namespace {\n"
+            "\n"
+            "// Stealth net-timing synthesis (patch: net-timing). When enabled,\n"
+            "// entries whose connection carried no DNS phase (the proxied\n"
+            "// shape) receive deterministic per-host positive DNS offsets,\n"
+            "// reproducing the reference binary's ComputeDnsOffsets formula.\n"
+            "bool StealthNetTimingEnabled() {\n"
+            "  static const bool enabled =\n"
+            '      base::CommandLine::ForCurrentProcess()->HasSwitch("stealth-net-timing");\n'
+            "  return enabled;\n"
+            "}\n"
+            "\n"
+            "uint32_t StealthNetTimingSeed() {\n"
+            "  static const uint32_t seed = [] {\n"
+            "    const base::CommandLine* cmdline = base::CommandLine::ForCurrentProcess();\n"
+            "    int64_t value = 0;\n"
+            '    if (base::StringToInt64(cmdline->GetSwitchValueASCII("stealth-profile-seed"),\n'
+            "                            &value) &&\n"
+            "        value > 0) {\n"
+            "      return static_cast<uint32_t>(value);\n"
+            "    }\n"
+            "    // Unseeded fallback must be constant: a per-process random\n"
+            "    // value would hash the same host differently across renderer\n"
+            "    // processes of one browser - itself detectable. Production\n"
+            "    // launches always carry the profile seed (issue #196).\n"
+            "    return 0u;\n"
+            "  }();\n"
+            "  return seed;\n"
+            "}\n"
+            "\n"
+            "void ComputeStealthDnsOffsets(StringView host,\n"
+            "                              double& start_out,\n"
+            "                              double& end_out) {\n"
+            "  uint32_t h = 0;\n"
+            "  for (UChar32 c : host)\n"
+            "    h = h * 31u + static_cast<uint32_t>(c);\n"
+            "  h ^= StealthNetTimingSeed();\n"
+            "  start_out = 0.5 + ((h & 0xff) * 2.5 / 255.0) + ((h >> 26) / 10000.0);\n"
+            "  end_out =\n"
+            "      0.5 + (((h >> 8) & 0xff) * 7.5 / 255.0) + (((h >> 16) & 0x3ff) / 10000.0);\n"
+            "}\n"
+            "\n"
+            "bool StealthHostIsIpLiteral(StringView host) {\n"
+            "  if (host.length() == 0)\n"
+            "    return false;\n"
+            "  bool digits_only = true;\n"
+            "  for (UChar32 c : host) {\n"
+            "    if (c == ':')\n"
+            "      return true;\n"
+            "    if (!(c >= '0' && c <= '9') && c != '.')\n"
+            "      digits_only = false;\n"
+            "  }\n"
+            "  return digits_only;\n"
+            "}\n"
+            "\n"
+            "bool StealthDnsSynthesisApplies(\n"
+            "    const mojom::blink::ResourceTimingInfo& info) {\n"
+            "  if (!StealthNetTimingEnabled())\n"
+            "    return false;\n"
+            "  if (!info.timing || !info.timing->connect_timing)\n"
+            "    return false;\n"
+            "  const auto& connect = info.timing->connect_timing;\n"
+            "  if (!connect->domain_lookup_start.is_null())\n"
+            "    return false;  // a real resolution was recorded - authentic\n"
+            "  if (info.did_reuse_connection)\n"
+            "    return false;  // pooled/preconnected reuse collapses legitimately\n"
+            "  if (connect->connect_start.is_null() || connect->connect_end.is_null())\n"
+            "    return false;\n"
+            "  if (!(connect->connect_end > connect->connect_start))\n"
+            "    return false;  // no real connect activity\n"
+            "  return true;\n"
+            "}\n"
+            "\n"
+            "bool StealthDnsSynthesizable(const mojom::blink::ResourceTimingInfo& info,\n"
+            "                             double& start_out,\n"
+            "                             double& end_out) {\n"
+            "  if (!StealthDnsSynthesisApplies(info))\n"
+            "    return false;\n"
+            "  const KURL url(info.name);\n"
+            "  if (!url.IsValid() || StealthHostIsIpLiteral(url.Host()))\n"
+            "    return false;\n"
+            "  ComputeStealthDnsOffsets(url.Host(), start_out, end_out);\n"
+            "  return true;\n"
+            "}\n"
+            "\n"
+            "}  // namespace\n"
+            "\n"
+            "DOMHighResTimeStamp PerformanceResourceTiming::fetchStart() const {"
+        )
+        self.patch(
+            target,
+            "DOMHighResTimeStamp PerformanceResourceTiming::fetchStart() const {",
+            helpers,
+            "insert stealth net-timing synthesis helpers",
+        )
+
+        # domainLookupStart fallback branch.
+        self.patch(
+            target,
+            (
+                "  if (!info_->timing || !info_->timing->connect_timing ||\n"
+                "      info_->timing->connect_timing->domain_lookup_start.is_null()) {\n"
+                "    return fetchStart();\n"
+                "  }\n"
+            ),
+            (
+                "  if (!info_->timing || !info_->timing->connect_timing ||\n"
+                "      info_->timing->connect_timing->domain_lookup_start.is_null()) {\n"
+                "    double stealth_start = 0.0;\n"
+                "    double stealth_end = 0.0;\n"
+                "    if (StealthDnsSynthesizable(*info_, stealth_start, stealth_end)) {\n"
+                "      return fetchStart() + stealth_start;\n"
+                "    }\n"
+                "    return fetchStart();\n"
+                "  }\n"
+            ),
+            "synthesize positive domainLookupStart offset when no DNS phase recorded",
+        )
+
+        # domainLookupEnd fallback branch.
+        self.patch(
+            target,
+            (
+                "  if (!info_->timing || !info_->timing->connect_timing ||\n"
+                "      info_->timing->connect_timing->domain_lookup_end.is_null()) {\n"
+                "    return domainLookupStart();\n"
+                "  }\n"
+            ),
+            (
+                "  if (!info_->timing || !info_->timing->connect_timing ||\n"
+                "      info_->timing->connect_timing->domain_lookup_end.is_null()) {\n"
+                "    double stealth_start = 0.0;\n"
+                "    double stealth_end = 0.0;\n"
+                "    if (StealthDnsSynthesizable(*info_, stealth_start, stealth_end)) {\n"
+                "      double synthesized = domainLookupStart() + stealth_end;\n"
+                "      // Nonnegative connect duration is a hard invariant: never\n"
+                "      // let the synthesized lookup end pass the real connect end.\n"
+                "      double connect_end_ms = Performance::MonotonicTimeToDOMHighResTimeStamp(\n"
+                "          TimeOrigin(), info_->timing->connect_timing->connect_end,\n"
+                "          info_->allow_negative_values, CrossOriginIsolatedCapability());\n"
+                "      if (synthesized > connect_end_ms)\n"
+                "        synthesized = connect_end_ms;\n"
+                "      return synthesized;\n"
+                "    }\n"
+                "    return domainLookupStart();\n"
+                "  }\n"
+            ),
+            "synthesize positive domainLookupEnd duration with connect-end clamp",
+        )
+
+        # connectStart: report the synthesized lookup end (spec-authentic equality).
+        self.patch(
+            target,
+            (
+                "  // connectStart includes any DNS time, so we may need to trim that off.\n"
+                "  base::TimeTicks connect_start = info_->timing->connect_timing->connect_start;\n"
+                "  if (!info_->timing->connect_timing->domain_lookup_end.is_null()) {\n"
+                "    connect_start = info_->timing->connect_timing->domain_lookup_end;\n"
+                "  }\n"
+            ),
+            (
+                "  // connectStart includes any DNS time, so we may need to trim that off.\n"
+                "  base::TimeTicks connect_start = info_->timing->connect_timing->connect_start;\n"
+                "  if (!info_->timing->connect_timing->domain_lookup_end.is_null()) {\n"
+                "    connect_start = info_->timing->connect_timing->domain_lookup_end;\n"
+                "  }\n"
+                "  double stealth_start = 0.0;\n"
+                "  double stealth_end = 0.0;\n"
+                "  if (StealthDnsSynthesizable(*info_, stealth_start, stealth_end)) {\n"
+                "    // Direct connections structurally report connectStart ==\n"
+                "    // domainLookupEnd; reproduce that shape for synthesized entries.\n"
+                "    return domainLookupEnd();\n"
+                "  }\n"
+            ),
+            "report synthesized lookup end as connectStart for coherent entries",
+        )
 
     def get_patched_files(self) -> list[str]:
         """Return the deduplicated list of files that are touched by patches."""

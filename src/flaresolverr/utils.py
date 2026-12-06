@@ -614,6 +614,11 @@ def _custom_chromium_launch_args(
         if profile is not None and _custom_chromium_has_patch("screen-avail"):
             stealth_switches.append(f"--stealth-screen-avail-size={profile.avail_width},{profile.avail_height}")
             stealth_switches.append(f"--stealth-device-memory={profile.ram_gb}")
+        # Patch 19 is opt-in experimental like the input patches: per-host
+        # deterministic DNS timing synthesis for entries whose connection
+        # carried no DNS phase (the proxied shape).
+        if os.environ.get("STEALTH_NET_TIMING", "").lower() in ("1", "true") and _custom_chromium_has_patch("net-timing"):
+            stealth_switches.append("--stealth-net-timing")
         for switch in stealth_switches:
             name = switch.lstrip("-").split("=", 1)[0]
             if name not in omit_flags:
