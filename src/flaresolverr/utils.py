@@ -222,6 +222,20 @@ def get_config_disable_quic() -> bool:
     return os.environ.get("DISABLE_QUIC", "true").lower() == "true"
 
 
+def get_config_webrtc_udp_protection() -> bool:
+    """WebRTC UDP leak protection for proxied sessions (issue #198).
+
+    On by default: chromium ICE traffic bypasses HTTP and SOCKS5 proxies
+    entirely, so a proxied browser otherwise exposes the real host egress in
+    srflx candidates while HTTP transits the proxy. Protection disables
+    non-proxied UDP via chrome.privacy once a proxy is active - WebRTC
+    connectivity is lost (zero candidates), matching real browsers behind
+    UDP-less proxies. Set STEALTH_WEBRTC_UDP_PROTECTION=0 to opt out and
+    accept the leak.
+    """
+    return os.environ.get("STEALTH_WEBRTC_UDP_PROTECTION", "true").lower() not in ("0", "false", "no")
+
+
 def get_config_minimal_fingerprint() -> bool:
     return os.environ.get("MINIMAL_FINGERPRINT", "true").lower() == "true"
 
@@ -490,6 +504,15 @@ def _build_stealth_extension_dir() -> tuple[str, str]:
             continue
         dst = os.path.join(temp_dir, fname)
         shutil.copy2(src, dst)
+
+    if not get_config_webrtc_udp_protection():
+        bg_path = os.path.join(temp_dir, "background.js")
+        with open(bg_path, encoding="utf-8") as f:
+            bg = f.read()
+        flag_on = "var FLARESOLVERR_WEBRTC_PROTECTION = true;"
+        assert flag_on in bg, "protection flag line missing in proxy extension background.js"
+        with open(bg_path, "w", encoding="utf-8") as f:
+            f.write(bg.replace(flag_on, "var FLARESOLVERR_WEBRTC_PROTECTION = false;"))
 
     ext_id = _compute_extension_id(temp_dir)
     return temp_dir, ext_id
@@ -1574,6 +1597,16 @@ def get_webdriver(
     # stealth, proxy, logging, lifecycle and cleanup behavior is preserved.
     backend_name = os.environ.get("DRIVER_BACKEND", "undetected_chromedriver").strip().lower()
     if backend_name not in ("undetected_chromedriver", "custom_chromium", ""):
+        # Fail closed: proxied drivers on backends without the proxy-manager
+        # extension cannot receive WebRTC UDP leak protection (issue #198).
+        # The operator must opt out explicitly to accept the leak.
+        if _is_proxy_valid(proxy) and get_config_webrtc_udp_protection():
+            raise RuntimeError(
+                f"WebRTC UDP leak protection is enabled but backend '{backend_name}' does not support it. "
+                "Chromium ICE traffic bypasses HTTP/SOCKS5 proxies and would expose the real host egress. "
+                "Use the default undetected_chromedriver/custom_chromium backend, or set "
+                "STEALTH_WEBRTC_UDP_PROTECTION=0 to accept the leak."
+            )
         from flaresolverr import backends
 
         return backends.get_backend(backend_name).create_driver(proxy, effective_stealth_mode)  # type: ignore[return-value]

@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>webrtc-probe</title></head>
+<body>
+<script>
+// WebRTC measurement probe. The harness drives everything through CDP:
+// __startGathering() applies the local offer (starts ICE gathering),
+// candidates are extracted out-of-band, the controlled peer's answer and
+// candidates are injected the same way. All page-visible evidence is
+// recorded on window.__probe.
+window.__probe = {
+  candidates: [],
+  endOfCandidates: false,
+  gatheringState: null,
+  gatheringCompleteAt: null,
+  connState: null,
+  iceConnState: null,
+  error: null,
+  offerSdp: null,
+  localSdpAfterGathering: null,
+  dcState: null,
+  dcMessages: [],
+  dcOpenAt: null,
+  stats: null,
+  startedAt: Date.now()
+};
+
+var STUN_URLS = ['stun:172.30.0.10:3478'];
+var pc = new RTCPeerConnection({ iceServers: STUN_URLS.length ? [{ urls: STUN_URLS }] : [] });
+window.__pc = pc;
+
+pc.onicecandidate = function(e) {
+  if (e.candidate) {
+    var c = e.candidate;
+    window.__probe.candidates.push({
+      candidate: c.candidate,
+      address: c.address,
+      port: c.port,
+      type: c.type,
+      protocol: c.protocol,
+      relatedAddress: c.relatedAddress,
+      relatedPort: c.relatedPort,
+      tcpType: c.tcpType || null,
+      foundation: c.foundation,
+      priority: c.priority,
+      usernameFragment: c.usernameFragment,
+      sdpMid: c.sdpMid,
+      sdpMLineIndex: c.sdpMLineIndex,
+      at: Date.now()
+    });
+  } else {
+    window.__probe.endOfCandidates = true;
+  }
+};
+pc.onicegatheringstatechange = function() {
+  window.__probe.gatheringState = pc.iceGatheringState;
+  if (pc.iceGatheringState === 'complete') {
+    window.__probe.gatheringCompleteAt = Date.now();
+    window.__probe.localSdpAfterGathering = pc.localDescription ? pc.localDescription.sdp : null;
+  }
+};
+pc.onconnectionstatechange = function() { window.__probe.connState = pc.connectionState; };
+pc.oniceconnectionstatechange = function() { window.__probe.iceConnState = pc.iceConnectionState; };
+
+var dc = pc.createDataChannel('probe');
+window.__dc = dc;
+dc.onopen = function() {
+  window.__probe.dcState = 'open';
+  window.__probe.dcOpenAt = Date.now();
+  try { dc.send('browser-hello'); } catch (e) { window.__probe.error = 'dc-send: ' + e.message; }
+};
+dc.onmessage = function(e) { window.__probe.dcMessages.push(String(e.data)); };
+dc.onclose = function() { window.__probe.dcState = 'closed'; };
+dc.onerror = function(e) { window.__probe.error = 'dc-error'; };
+
+window.__startGathering = async function() {
+  try {
+    var offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    window.__probe.offerSdp = offer.sdp;
+    return 'ok';
+  } catch (e) {
+    window.__probe.error = 'start: ' + e.message;
+    return 'error: ' + e.message;
+  }
+};
+
+window.__acceptAnswer = async function(answerSdp) {
+  try {
+    await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+    return 'ok';
+  } catch (e) {
+    window.__probe.error = 'answer: ' + e.message;
+    return 'error: ' + e.message;
+  }
+};
+
+window.__addRemoteCandidate = async function(candidateInit) {
+  try {
+    await pc.addIceCandidate(candidateInit);
+    return 'ok';
+  } catch (e) {
+    return 'error: ' + e.message;
+  }
+};
+
+window.__collectStats = async function() {
+  var out = [];
+  try {
+    var stats = await pc.getStats();
+    stats.forEach(function(r) {
+      if (['local-candidate', 'remote-candidate', 'candidate-pair', 'transport'].indexOf(r.type) >= 0) {
+        var row = { type: r.type, id: r.id };
+        ['address', 'ip', 'port', 'protocol', 'candidateType', 'relatedAddress', 'relatedPort',
+         'localCandidateId', 'remoteCandidateId', 'state', 'nominated', 'selectedCandidatePairId',
+         'packetsSent', 'packetsReceived', 'bytesSent', 'bytesReceived'].forEach(function(k) {
+          if (r[k] !== undefined) row[k] = r[k];
+        });
+        out.push(row);
+      }
+    });
+    window.__probe.stats = out;
+    return out.length;
+  } catch (e) {
+    window.__probe.error = 'stats: ' + e.message;
+    return -1;
+  }
+};
+</script>
+</body>
+</html>

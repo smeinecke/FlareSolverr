@@ -1,0 +1,45 @@
+# Self-contained fixture network for the WebRTC UDP leak protection test
+# (issue #198). Dedicated subnet with fixed addresses so direct and
+# proxy-transit traffic are distinguishable by source address alone:
+#   - browser direct traffic originates from the host bridge (172.30.0.1)
+#   - proxy-transit traffic originates from the proxy container (172.30.0.21)
+# The STUN server logs every binding request source (the on-wire truth about
+# which path ICE UDP traffic takes); the probe server logs HTTP request
+# sources (the positive control that the proxy is in the traffic path).
+# No ports are published: the test browser runs on the host and reaches
+# container addresses directly, exactly like production scraping setups
+# where the browser talks to proxies on the docker host network.
+# IPv4-only fixture - IPv6 coverage is absent by design (stated limitation).
+services:
+  webrtc-stun:
+    image: python:3.11-slim
+    command: python /app/stun_server.py 3478
+    volumes:
+      - ./tests/integration/webrtc_fixture:/app:ro
+    networks:
+      webrtcnet:
+        ipv4_address: 172.30.0.10
+
+  webrtc-probe-http:
+    image: python:3.11-slim
+    command: python /app/probe_server.py 8080
+    volumes:
+      - ./tests/integration/webrtc_fixture:/app:ro
+    networks:
+      webrtcnet:
+        ipv4_address: 172.30.0.30
+
+  webrtc-proxy-http:
+    build:
+      context: .github/docker/tinyproxy
+      dockerfile: Dockerfile
+    networks:
+      webrtcnet:
+        ipv4_address: 172.30.0.21
+
+networks:
+  webrtcnet:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
