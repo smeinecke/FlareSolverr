@@ -31,6 +31,7 @@ PATCH_IDS = [
     "icu-locale",  # Patch 10: ICU default locale in renderers
     "no-media-devices",  # Patch 11: enumerateDevices() -> empty list
     "chromedriver-cdc-removal",  # Patch 12: remove window.cdc_* injection
+    "input-timing",  # Patch 15: reshape CDP input-event timestamps (opt-in)
 ]
 
 
@@ -637,7 +638,11 @@ class PatchApplier:
                 "  if (command_line.HasSwitch(switches::kLang)) {\n"
                 "    const std::string locale =\n"
                 "        command_line.GetSwitchValueASCII(switches::kLang);\n"
-                "    base::i18n::SetICUDefaultLocale(locale);\n"
+                "    std::optional<base::i18n::LanguageTag> lang_tag =\n"
+                "        base::i18n::GetLanguageTagFromString(locale);\n"
+                '    CHECK(lang_tag.has_value()) << "Invalid language tag: " << locale;\n'
+                "    base::i18n::SetDefaultIcuLocale(base::i18n::DefaultIcuLocaleSetterKey(),\n"
+                "                                    *lang_tag);\n"
                 "  }\n"
                 "\n"
                 "  // When we start the renderer on ChromeOS if the system has core scheduling\n"
@@ -657,12 +662,21 @@ class PatchApplier:
                 '        command_line.GetSwitchValueASCII("stealth-navigator-languages");\n'
                 "    auto tokens = base::SplitString(\n"
                 '        languages, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);\n'
-                "    if (!tokens.empty())\n"
-                "      base::i18n::SetICUDefaultLocale(tokens.front());\n"
+                "    if (!tokens.empty()) {\n"
+                "      std::optional<base::i18n::LanguageTag> lang_tag =\n"
+                "          base::i18n::GetLanguageTagFromString(tokens.front());\n"
+                "      if (lang_tag.has_value())\n"
+                "        base::i18n::SetDefaultIcuLocale(\n"
+                "            base::i18n::DefaultIcuLocaleSetterKey(), *lang_tag);\n"
+                "    }\n"
                 "  } else if (command_line.HasSwitch(switches::kLang)) {\n"
                 "    const std::string locale =\n"
                 "        command_line.GetSwitchValueASCII(switches::kLang);\n"
-                "    base::i18n::SetICUDefaultLocale(locale);\n"
+                "    std::optional<base::i18n::LanguageTag> lang_tag =\n"
+                "        base::i18n::GetLanguageTagFromString(locale);\n"
+                "    if (lang_tag.has_value())\n"
+                "      base::i18n::SetDefaultIcuLocale(\n"
+                "          base::i18n::DefaultIcuLocaleSetterKey(), *lang_tag);\n"
                 "  }\n"
                 "\n"
                 "#if BUILDFLAG(IS_CHROMEOS)\n"
@@ -729,6 +743,94 @@ class PatchApplier:
             'std::string script =\n        "(function () {})();";',
             "remove CDC alias injection from chromedriver SetUpDevTools",
         )
+
+        self._patch_input_timing()
+
+    def _patch_input_timing(self) -> None:
+        # ------------------------------------------------------------------
+        # Patch 15 (opt-in experimental): reshape CDP input-event timestamps
+        # to match OS-level input.
+        #
+        # Evidence (measured, same binary, three input arms): OS-level input
+        # timestamps are millisecond-quantized (every event clusters at a
+        # single timeStamp modulo-1ms value in the DOM) and aged 1.5-17.8ms
+        # when handlers run. CDP-synthesized input carries continuous
+        # microsecond precision generated at dispatch time (uniform modulo
+        # spread) and aging of only 0.2-0.9ms. The distributions do not
+        # overlap, so a behavioral collector can classify CDP input from a
+        # handful of events.
+        #
+        # Model: age the event by a random amount drawn from the measured
+        # OS-input distribution (tight 1.2-2.2ms base pipeline delay, plus a
+        # ~30% scheduler-delay tail of 2-15ms), THEN truncate to whole
+        # milliseconds so the quantization of real input is reproduced (the
+        # quantization noise folds into the aging variance). Monotonicity is
+        # clamped: real input streams are non-decreasing. Input dispatch is
+        # confined to the browser UI thread, so the function-local static is
+        # sequence-safe; cross-target coupling only ever reduces aging toward
+        # monotonicity, never creates future timestamps. Explicit client
+        # timestamps bypass the reshape entirely.
+        # ------------------------------------------------------------------
+        print("Patch 15: reshape CDP input-event timestamps with --stealth-input-timing")
+
+        self.add_include(
+            "content/browser/devtools/protocol/input_handler.cc",
+            '#include "base/command_line.h"',
+            after_patterns=[
+                '#include "base/check.h"',
+            ],
+        )
+        self.add_include(
+            "content/browser/devtools/protocol/input_handler.cc",
+            '#include "base/rand_util.h"',
+            after_patterns=[
+                '#include "base/rand_util.h"',  # pragma: allowlist secret
+                '#include "base/memory/raw_ptr.h"',
+            ],
+        )
+
+        self.patch(
+            "content/browser/devtools/protocol/input_handler.cc",
+            (
+                "  if (!timestamp.has_value()) {\n"
+                "    return base::TimeTicks::Now();\n"
+                "  }"
+            ),
+            (
+                "  if (!timestamp.has_value()) {\n"
+                "    static const bool stealth_input_timing =\n"
+                "        base::CommandLine::ForCurrentProcess()->HasSwitch(\n"
+                '            "stealth-input-timing");\n'
+                "    base::TimeTicks now = base::TimeTicks::Now();\n"
+                "    if (!stealth_input_timing) {\n"
+                "      return now;\n"
+                "    }\n"
+                "    // Age first, then quantize, so the millisecond quantization\n"
+                "    // of real OS input survives. Aging model measured against\n"
+                "    // X11 input: tight base pipeline delay plus scheduler tail.\n"
+                "    double age_ms = 1.2 + base::RandDouble() * 1.0;\n"
+                "    if (base::RandDouble() < 0.3) {\n"
+                "      age_ms += 2.0 + base::RandDouble() * 13.0;\n"
+                "    }\n"
+                "    base::TimeTicks aged = now - base::Milliseconds(age_ms);\n"
+                "    base::TimeTicks quantized =\n"
+                "        base::TimeTicks() +\n"
+                "        base::Milliseconds(aged.since_origin().InMilliseconds());\n"
+                "    // Input dispatch is confined to the browser UI thread, so\n"
+                "    // this static is sequence-local. Real input streams are\n"
+                "    // non-decreasing; clamping only ever reduces aging toward\n"
+                "    // monotonicity and never creates future timestamps.\n"
+                "    static base::TimeTicks last_emitted;\n"
+                "    if (quantized < last_emitted) {\n"
+                "      quantized = last_emitted;\n"
+                "    }\n"
+                "    last_emitted = quantized;\n"
+                "    return quantized;\n"
+                "  }"
+            ),
+            "reshape CDP input-event timestamps with --stealth-input-timing",
+        )
+
 
     def get_patched_files(self) -> list[str]:
         """Return the deduplicated list of files that are touched by patches."""
