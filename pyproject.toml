@@ -69,7 +69,7 @@ dev = [
     "pytest-timeout>=2.3.0",
     "radon>=6.0.1",
     "ruff>=0.17.6",
-    "tox>=4.67.16",
+    "tox>=4.67.19",
     "vulture>=2.14",
     "WebTest==3.0.7",
     "xenon>=0.9.3",
