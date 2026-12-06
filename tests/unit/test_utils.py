@@ -1124,9 +1124,7 @@ def test_scroll_element_into_view_stable_waits_for_settle():
 def test_scroll_element_into_view_stable_returns_last_rect_on_timeout():
     driver = MagicMock()
     element = MagicMock()
-    positions = iter(
-        {"x": 100.0, "y": float(900 - i * 50), "width": 10.0, "height": 10.0} for i in range(100)
-    )
+    positions = iter({"x": 100.0, "y": float(900 - i * 50), "width": 10.0, "height": 10.0} for i in range(100))
 
     def exec_script(script, *_args):
         if "getBoundingClientRect" in script:

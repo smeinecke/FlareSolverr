@@ -63,7 +63,7 @@ def test_anchor_applies_cleanly(fake_tree):
     assert "stealth-input-timing" in out
     assert "x * 1664525u + 1013904223u" in out
     assert "x % 3000u" in out
-    assert 'if (!stealth_input_timing) {' in out
+    assert "if (!stealth_input_timing) {" in out
     assert '#include "base/command_line.h"' in out
     assert '#include "base/time/time_override.h"' in out
 
@@ -98,10 +98,12 @@ def test_idempotent_on_rerun(fake_tree):
 
 def test_missing_anchor_reports_error(fake_tree):
     target = fake_tree / INPUT_HANDLER_REL
-    target.write_text(V151_SNIPPET.replace(
-        "  if (!timestamp.has_value()) {\n    return base::TimeTicks::Now();\n  }",
-        "  // branch removed by upstream refactor\n",
-    ))
+    target.write_text(
+        V151_SNIPPET.replace(
+            "  if (!timestamp.has_value()) {\n    return base::TimeTicks::Now();\n  }",
+            "  // branch removed by upstream refactor\n",
+        )
+    )
     applier = _run()
     assert applier.errors == 1
 
@@ -223,7 +225,7 @@ def test_input_fidelity_dom_code(fidelity_tree):
     _run_fidelity()
     out = (fidelity_tree / INPUT_HANDLER_REL).read_text()
     assert "ui::UsLayoutDomKeyToDomCode(" in out
-    assert '!code.has_value()' in out
+    assert "!code.has_value()" in out
     assert '#include "ui/events/keycodes/keyboard_code_conversion.h"' in out
 
 

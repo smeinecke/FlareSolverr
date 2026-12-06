@@ -126,9 +126,7 @@ def _read_quota(switch_arg):
         cmd("Page.enable")
         cmd("Page.navigate", {"url": f"http://127.0.0.1:{origin.port}/"})
         time.sleep(1.5)
-        res = cmd("Runtime.evaluate", {
-            "expression": "navigator.storage.estimate().then(e => window.__q = e.quota)",
-            "returnByValue": True})
+        res = cmd("Runtime.evaluate", {"expression": "navigator.storage.estimate().then(e => window.__q = e.quota)", "returnByValue": True})
         quota = None
         for _ in range(30):
             res = cmd("Runtime.evaluate", {"expression": "window.__q", "returnByValue": True})
@@ -175,14 +173,10 @@ class TestStorageQuota(unittest.TestCase):
             print("  binary manifest lacks storage-quota - strict assertions skipped")
             return
 
-        self.assertEqual(bare, BARE_DEFAULT_BYTES,
-                         "bare switch must yield the deterministic in-range default")
-        self.assertEqual(explicit, EXPLICIT_1024_BYTES,
-                         "explicit MiB override must be byte-exact (1024 -> 1073741824)")
-        self.assertNotEqual(ablated, BARE_DEFAULT_BYTES,
-                            "ablated arm must not accidentally match the default")
-        self.assertNotEqual(ablated, EXPLICIT_1024_BYTES,
-                            "ablated arm must not accidentally match the explicit value")
+        self.assertEqual(bare, BARE_DEFAULT_BYTES, "bare switch must yield the deterministic in-range default")
+        self.assertEqual(explicit, EXPLICIT_1024_BYTES, "explicit MiB override must be byte-exact (1024 -> 1073741824)")
+        self.assertNotEqual(ablated, BARE_DEFAULT_BYTES, "ablated arm must not accidentally match the default")
+        self.assertNotEqual(ablated, EXPLICIT_1024_BYTES, "ablated arm must not accidentally match the explicit value")
 
 
 if __name__ == "__main__":
