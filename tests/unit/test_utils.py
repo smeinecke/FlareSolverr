@@ -850,6 +850,37 @@ class TestChromeOptionsConsolidation:
         options = self._options(monkeypatch, stealth_mode="off", custom=True, patches=["input-fidelity"])
         assert "--stealth-input-fidelity" not in options.arguments
 
+    def test_storage_quota_off_by_default(self, monkeypatch):
+        monkeypatch.delenv("STEALTH_STORAGE_QUOTA", raising=False)
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["storage-quota"])
+        assert not [a for a in options.arguments if a.startswith("--stealth-storage-quota")]
+
+    def test_storage_quota_bare_switch(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_STORAGE_QUOTA", "1")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["storage-quota"])
+        assert "--stealth-storage-quota" in options.arguments
+
+    def test_storage_quota_value_passthrough(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_STORAGE_QUOTA", "1024")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["storage-quota"])
+        assert "--stealth-storage-quota=1024" in options.arguments
+
+    def test_storage_quota_absent_without_manifest(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_STORAGE_QUOTA", "1")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=[])
+        assert not [a for a in options.arguments if a.startswith("--stealth-storage-quota")]
+
+    def test_storage_quota_invalid_value_dropped(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_STORAGE_QUOTA", "-50")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["storage-quota"])
+        assert not [a for a in options.arguments if a.startswith("--stealth-storage-quota")]
+
+    def test_storage_quota_omit_flags_ablation(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_STORAGE_QUOTA", "1024")
+        monkeypatch.setenv("STEALTH_OMIT_FLAGS", "stealth-storage-quota")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["storage-quota"])
+        assert not [a for a in options.arguments if a.startswith("--stealth-storage-quota")]
+
     def test_webdriver_false_property_variant(self, monkeypatch):
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["webdriver-false"])
         # False-property variant: property must stay present -> no AutomationControlled removal.

@@ -248,3 +248,86 @@ def test_input_fidelity_missing_anchor_errors(fidelity_tree):
     target.write_text("namespace blink {}\n")
     applier = _run_fidelity()
     assert applier.errors >= 1
+
+
+# ---------------------------------------------------------------------------
+# Patch 17 (storage quota) fixtures and tests
+# ---------------------------------------------------------------------------
+
+SM_REL = "third_party/blink/renderer/modules/quota/storage_manager.cc"
+
+RPH_SNIPPET_17 = (
+    "      // Forward custom stealth switches to renderer processes.\n"
+    '      "stealth-native-ua",\n'
+    '      "stealth-no-media-devices",\n'
+    '      "stealth-input-fidelity",\n'
+    "\n"
+    "      switches::kWebRtcMaxCaptureFramerate,\n"
+)
+
+SM_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/modules/quota/storage_manager.h"
+    #include "third_party/blink/public/mojom/quota/quota_types.mojom-blink.h"
+
+    void QueryStorageUsageAndQuotaCallback() {
+      StorageEstimate* estimate = StorageEstimate::Create();
+      estimate->setUsage(usage_in_bytes);
+      estimate->setQuota(quota_in_bytes);
+    }
+    """
+)
+
+
+@pytest.fixture()
+def quota_tree(tmp_path, monkeypatch):
+    for rel, content in (
+        (SM_REL, SM_SNIPPET),
+        (RPH_REL, RPH_SNIPPET_17),
+    ):
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _run_quota():
+    applier = apply_module.PatchApplier()
+    applier._patch_storage_quota()
+    return applier
+
+
+def test_storage_quota_applies_cleanly(quota_tree):
+    assert _run_quota().errors == 0
+
+
+def test_storage_quota_forwards_switch(quota_tree):
+    _run_quota()
+    out = (quota_tree / RPH_REL).read_text()
+    assert '"stealth-storage-quota",' in out
+    assert out.index('"stealth-input-fidelity",') < out.index('"stealth-storage-quota",')
+
+
+def test_storage_quota_generated_code(quota_tree):
+    _run_quota()
+    out = (quota_tree / SM_REL).read_text()
+    assert 'HasSwitch("stealth-storage-quota")' in out
+    assert "base::StringToInt64(" in out
+    assert "quota_mb << 20" in out
+    assert "estimate->setQuota(effective_quota);" in out
+    # original assignment replaced
+    assert "estimate->setQuota(quota_in_bytes);" not in out
+    assert '#include "base/command_line.h"' in out
+    assert '#include "base/strings/string_number_conversions.h"' in out
+
+
+def test_storage_quota_default_in_range(quota_tree):
+    _run_quota()
+    out = (quota_tree / SM_REL).read_text()
+    assert "quota_mb = 503;" in out  # 503 MiB sits inside the reference 400-600MiB range
+
+
+def test_storage_quota_missing_anchor_errors(quota_tree):
+    (quota_tree / SM_REL).write_text("namespace blink {}\n")
+    assert _run_quota().errors >= 1
