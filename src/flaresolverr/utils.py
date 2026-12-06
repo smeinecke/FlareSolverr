@@ -1900,7 +1900,9 @@ def _random_delay(min_sec: float, max_sec: float) -> float:
     return max(min_sec, min(max_sec, delay))
 
 
-def _generate_bezier_curve(start: tuple[float, float], end: tuple[float, float], control_points: int = 1) -> list[tuple[float, float]]:
+def _generate_bezier_curve(
+    start: tuple[float, float], end: tuple[float, float], control_points: int = 1, num_steps: int | None = None
+) -> list[tuple[float, float]]:
     """Generate points along a bezier curve for natural mouse movement."""
     points = [start]
 
@@ -1915,7 +1917,8 @@ def _generate_bezier_curve(start: tuple[float, float], end: tuple[float, float],
 
     points.append(end)
 
-    num_steps = random.randint(15, 25)  # nosec B311
+    if num_steps is None:
+        num_steps = random.randint(15, 25)  # nosec B311
     curve_points = []
 
     for t in [i / num_steps for i in range(num_steps + 1)]:
@@ -1982,21 +1985,40 @@ def _human_like_click(driver: BrowserContext, element) -> None:
     viewport_width = driver.execute_script("return window.innerWidth")
     viewport_height = driver.execute_script("return window.innerHeight")
 
-    start_edge = random.choice(["top", "bottom", "left", "right"])  # nosec B311
-    if start_edge == "top":
-        start_x = random.uniform(0, viewport_width)  # nosec B311
-        start_y = random.uniform(0, 100)  # nosec B311
-    elif start_edge == "bottom":
-        start_x = random.uniform(0, viewport_width)  # nosec B311
-        start_y = random.uniform(viewport_height - 100, viewport_height)  # nosec B311
-    elif start_edge == "left":
-        start_x = random.uniform(0, 100)  # nosec B311
-        start_y = random.uniform(0, viewport_height)  # nosec B311
+    # Pointer continuity: a real mouse stays where the last interaction left it
+    # (across navigations too), so resume from the stashed position when it is
+    # inside the viewport. Only the very first interaction starts at an edge.
+    # Besides being more realistic, consecutive clicks (e.g. form fills) move
+    # short distances instead of crossing the whole viewport every time.
+    stashed = getattr(driver, "_flaresolverr_mouse_pos", None)
+    if stashed is not None and 0 <= stashed[0] <= viewport_width and 0 <= stashed[1] <= viewport_height:
+        start_x = stashed[0] + random.gauss(0, 1.5)  # nosec B311
+        start_y = stashed[1] + random.gauss(0, 1.5)  # nosec B311
     else:
-        start_x = random.uniform(viewport_width - 100, viewport_width)  # nosec B311
-        start_y = random.uniform(0, viewport_height)  # nosec B311
+        start_edge = random.choice(["top", "bottom", "left", "right"])  # nosec B311
+        if start_edge == "top":
+            start_x = random.uniform(0, viewport_width)  # nosec B311
+            start_y = random.uniform(0, 100)  # nosec B311
+        elif start_edge == "bottom":
+            start_x = random.uniform(0, viewport_width)  # nosec B311
+            start_y = random.uniform(viewport_height - 100, viewport_height)  # nosec B311
+        elif start_edge == "left":
+            start_x = random.uniform(0, 100)  # nosec B311
+            start_y = random.uniform(0, viewport_height)  # nosec B311
+        else:
+            start_x = random.uniform(viewport_width - 100, viewport_width)  # nosec B311
+            start_y = random.uniform(0, viewport_height)  # nosec B311
 
-    points = _generate_bezier_curve((start_x, start_y), (target_x, target_y), control_points=random.randint(1, 2))  # nosec B311
+    # Step count scales with distance: a 100px hop between form fields does not
+    # produce the 15-25 segments of a cross-viewport move on a real mouse.
+    distance = math.hypot(target_x - start_x, target_y - start_y)
+    num_steps = max(6, min(25, int(distance / 40) + random.randint(-2, 2)))  # nosec B311
+    points = _generate_bezier_curve(
+        (start_x, start_y),
+        (target_x, target_y),
+        control_points=random.randint(1, 2),  # nosec B311
+        num_steps=num_steps,
+    )
 
     # Human hand micro-tremor: real pointer paths deviate ~1px from their local
     # moving average. A mathematically clean bezier reports tremor ~0.05-0.15,
@@ -2032,11 +2054,19 @@ def _human_like_click(driver: BrowserContext, element) -> None:
     first_x, first_y = points[0]
     anchor_dx = round(first_x - element_center_x)
     anchor_dy = round(first_y - element_center_y)
-    # Clamp offsets so the initial position stays within viewport bounds
-    max_dx = min(element_center_x, viewport_width - element_center_x)
-    max_dy = min(element_center_y, viewport_height - element_center_y)
-    anchor_dx = max(-int(max_dx), min(int(max_dx), anchor_dx))
-    anchor_dy = max(-int(max_dy), min(int(max_dy), anchor_dy))
+    # Clamp offsets so the initial position stays within viewport bounds. The
+    # bounds are asymmetric: the anchor may move further toward the far edge
+    # than the near one. If the element center itself is outside the viewport
+    # (unreachable after scroll-settle) the interval is empty and the anchor is
+    # left unclamped rather than clamped into an inverted range.
+    lo_dx = -element_center_x
+    hi_dx = viewport_width - element_center_x
+    if lo_dx <= hi_dx:
+        anchor_dx = max(int(lo_dx), min(int(hi_dx), anchor_dx))
+    lo_dy = -element_center_y
+    hi_dy = viewport_height - element_center_y
+    if lo_dy <= hi_dy:
+        anchor_dy = max(int(lo_dy), min(int(hi_dy), anchor_dy))
     actions.move_to_element_with_offset(element, anchor_dx, anchor_dy)
     actions.pause(_random_delay(0.02, 0.06))
 
@@ -2080,3 +2110,8 @@ def _human_like_click(driver: BrowserContext, element) -> None:
     actions.release()
 
     actions.perform()
+
+    # Stash the landing position so the next click resumes from here (see the
+    # pointer-continuity note above). The press wiggle shifts the pointer by up
+    # to a few px; that drift is part of the recorded position.
+    driver._flaresolverr_mouse_pos = (actual_x, actual_y)  # pyright: ignore[reportAttributeAccessIssue]

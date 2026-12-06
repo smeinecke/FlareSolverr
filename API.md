@@ -231,7 +231,7 @@ This also speeds up the requests since it won't have to launch a new browser ins
 | stealthMode | Optional enum override: `"off"`, `"standard"`, `"csp-safe"`. Preferred over `stealth` for explicit behavior. |
 | userAgent | Optional. Custom browser user agent for the session. |
 | acceptLanguage | Optional. Overrides the global `ACCEPT_LANGUAGE` for this session. Example: `"acceptLanguage": "de-DE,de"`. |
-| enabledServices | Optional. List of challenge services to enable for this session. Default: `["cloudflare", "ddos_guard", "powblock", "fcaptcha", "privatecaptcha"]`. |
+| enabledServices | Optional. List of challenge services to enable for this session. Default: `["cloudflare", "ddos_guard", "powblock", "fcaptcha", "privatecaptcha"]`. All detected challenges are solved in sequence, not just the first: detection re-runs after each solve, so embedded widgets behind an interstitial gate (e.g. an FCaptcha checkbox on a page that first shows a Cloudflare challenge) are handled in one request. |
 | sessionMaxRuntime | Optional. Per-session maximum lifetime in seconds. |
 | sessionIdleTimeout | Optional. Per-session idle timeout in seconds. |
 

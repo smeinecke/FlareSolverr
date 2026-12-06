@@ -1862,22 +1862,36 @@ def _evil_logic(req: V1RequestBase, driver: BrowserContext, method: str, enabled
         detected_service = SERVICE_MANAGER.detect(driver, enabled_services)
         if detected_service is not None:
             driver._flaresolverr_detected_service = detected_service  # pyright: ignore[reportAttributeAccessIssue]
-            # Try external captcha solver first if configured
-            solver_used = False
             effective_solver = req.captchaSolver if req.captchaSolver is not None else get_config_captcha_solver()
-            if effective_solver != "default":
-                solver_type = _detect_captcha_type(driver)
-                if solver_type:
-                    logger.info(f"Attempting to solve {solver_type} captcha with {effective_solver} solver")
-                    solver_used = SOLVER_MANAGER.solve(driver, solver_type, effective_solver)
-                    if solver_used:
-                        logger.info(f"Captcha solved successfully with {effective_solver}")
+            # Solve every detected challenge, not just the first: pages can
+            # stack an interstitial gate (cloudflare) on top of embedded
+            # widgets (fcaptcha, privatecaptcha). Re-detecting after each
+            # resolve also catches widgets that only mount after an
+            # interstitial navigation. A service that re-detects without ever
+            # clearing is skipped on the second pass so the loop terminates.
+            solved_services: list[str] = []
+            first_detection = True
+            while detected_service is not None and detected_service not in solved_services:
+                solver_used = False
+                # Try external captcha solver first if configured
+                if first_detection and effective_solver != "default":
+                    solver_type = _detect_captcha_type(driver)
+                    if solver_type:
+                        logger.info(f"Attempting to solve {solver_type} captcha with {effective_solver} solver")
+                        solver_used = SOLVER_MANAGER.solve(driver, solver_type, effective_solver)
+                        if solver_used:
+                            logger.info(f"Captcha solved successfully with {effective_solver}")
 
-            if not solver_used:
-                # Fall back to default challenge resolution
-                logger.debug("_evil_logic: resolving challenge for service=%s", detected_service)
-                SERVICE_MANAGER.resolve(driver, detected_service)
-                logger.debug("_evil_logic: challenge resolution finished")
+                if not solver_used:
+                    # Fall back to default challenge resolution
+                    logger.debug("_evil_logic: resolving challenge for service=%s", detected_service)
+                    SERVICE_MANAGER.resolve(driver, detected_service)
+                    logger.debug("_evil_logic: challenge resolution finished")
+
+                solved_services.append(detected_service)
+                first_detection = False
+                utils.wait_for_page_stable(driver)
+                detected_service = SERVICE_MANAGER.detect(driver, enabled_services)
 
             logger.info("Challenge solved!")
             res.message = "Challenge solved!"

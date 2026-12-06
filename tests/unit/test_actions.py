@@ -30,6 +30,7 @@ def _make_driver():
     driver.current_url = "https://example.com"
     driver.page_source = "<html></html>"
     driver.get_cookies.return_value = []
+    driver._flaresolverr_mouse_pos = None
     driver.execute_script.return_value = None
     # innerWidth/innerHeight and element rects used by _human_like_click
     driver.execute_script.side_effect = lambda script, *_: (

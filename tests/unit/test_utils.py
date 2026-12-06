@@ -34,6 +34,7 @@ def test_human_like_click_uses_viewport_coords_after_scroll():
         return None
 
     driver.execute_script.side_effect = exec_script
+    driver._flaresolverr_mouse_pos = None
 
     chains = MagicMock()
     chains.move_to_element_with_offset.return_value = chains
@@ -56,6 +57,83 @@ def test_human_like_click_uses_viewport_coords_after_scroll():
     center_y = in_view_rect["y"] + in_view_rect["height"] / 2
     assert 0 <= center_x + dx <= 800
     assert 0 <= center_y + dy <= 600
+
+
+def _make_click_driver(viewport=(800, 600), rect=None, mouse_pos=None):
+    """Driver mock for _human_like_click geometry tests."""
+    if rect is None:
+        rect = {"x": 300.0, "y": 200.0, "width": 120.0, "height": 40.0}
+    driver = MagicMock()
+
+    def exec_script(script, *_args):
+        if "getBoundingClientRect" in script:
+            return rect
+        if "innerWidth" in script:
+            return viewport[0]
+        if "innerHeight" in script:
+            return viewport[1]
+        return None
+
+    driver.execute_script.side_effect = exec_script
+    driver._flaresolverr_mouse_pos = mouse_pos
+
+    chains = MagicMock()
+    chains.move_to_element_with_offset.return_value = chains
+    chains.move_by_offset.return_value = chains
+    chains.pause.return_value = chains
+    chains.click.return_value = chains
+    driver.action_chain.return_value = chains
+    return driver, chains
+
+
+def test_human_like_click_stashes_mouse_position():
+    driver, _chains = _make_click_driver()
+    element = MagicMock()
+
+    utils._human_like_click(driver, element)
+
+    pos = driver._flaresolverr_mouse_pos
+    assert pos is not None
+    assert 0 <= pos[0] <= 800
+    assert 0 <= pos[1] <= 600
+
+
+def test_human_like_click_resumes_from_stashed_position():
+    # With the pointer already near the target, the anchor offset must be
+    # small - the movement resumes instead of teleporting to a viewport edge.
+    driver, chains = _make_click_driver(mouse_pos=(380.0, 230.0))
+    element = MagicMock()
+
+    utils._human_like_click(driver, element)
+
+    dx, dy = chains.move_to_element_with_offset.call_args[0][1:3]
+    center_x = 300.0 + 120.0 / 2
+    center_y = 200.0 + 40.0 / 2
+    assert abs(center_x + dx - 380.0) < 30
+    assert abs(center_y + dy - 230.0) < 30
+
+
+def test_human_like_click_falls_back_to_edge_for_offscreen_stash():
+    # A stash outside the viewport (window resized) must not resume there.
+    driver, chains = _make_click_driver(mouse_pos=(5000.0, 5000.0))
+    element = MagicMock()
+
+    utils._human_like_click(driver, element)
+
+    dx, dy = chains.move_to_element_with_offset.call_args[0][1:3]
+    center_x = 300.0 + 120.0 / 2
+    center_y = 200.0 + 40.0 / 2
+    assert 0 <= center_x + dx <= 800
+    assert 0 <= center_y + dy <= 600
+
+
+def test_generate_bezier_curve_explicit_num_steps():
+    points = utils._generate_bezier_curve((0.0, 0.0), (100.0, 50.0), control_points=1, num_steps=8)
+    assert len(points) == 9
+    assert points[0] == (0.0, 0.0)
+
+    default_points = utils._generate_bezier_curve((0.0, 0.0), (100.0, 50.0), control_points=1)
+    assert 16 <= len(default_points) <= 26
 
 
 def test_sanitize_user_agent_keeps_regular_user_agent():

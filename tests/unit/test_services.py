@@ -933,3 +933,65 @@ class TestPrivateCaptchaService:
         assert info["token"] is True
         assert info["service"] == "privatecaptcha"
         assert "secret-token" not in str(info)
+
+
+class TestMultiCaptchaResolution:
+    """_evil_logic must solve every detected challenge, not just the first."""
+
+    @staticmethod
+    def _run_evil_logic(monkeypatch, detect_sequence):
+        import flaresolverr.flaresolverr_service as service
+        from flaresolverr.dtos import V1RequestBase
+
+        driver = _make_driver()
+        driver.current_url = "https://x.com"
+
+        monkeypatch.setattr(service, "_navigate_request", lambda *a: None)
+        monkeypatch.setattr(service, "_set_request_cookies", lambda *a: None)
+        monkeypatch.setattr(service, "_raise_if_navigation_error", lambda *a: None)
+        monkeypatch.setattr(service, "_raise_if_access_denied", lambda *a: None)
+        monkeypatch.setattr(service, "_build_challenge_result", lambda *a: MagicMock())
+        monkeypatch.setattr(service, "_apply_js_injection", lambda *a: [])
+        monkeypatch.setattr(service, "_configure_blocked_media", lambda *a: None)
+        monkeypatch.setattr(service, "_set_custom_headers", lambda *a: None)
+        monkeypatch.setattr(service.utils, "wait_for_page_stable", lambda *a, **k: None)
+        monkeypatch.setattr(service.utils, "get_performance_log", lambda *a: [])
+
+        resolved = []
+        queue = list(detect_sequence)
+
+        def fake_detect(drv, enabled):
+            return queue.pop(0) if queue else None
+
+        monkeypatch.setattr(service.SERVICE_MANAGER, "detect", fake_detect)
+        monkeypatch.setattr(
+            service.SERVICE_MANAGER,
+            "resolve",
+            lambda drv, name: resolved.append(name),
+        )
+
+        req = V1RequestBase({"cmd": "request.get", "url": "https://x.com"})
+        res = service._evil_logic(req, driver, "GET", ["cloudflare", "fcaptcha", "privatecaptcha"])
+        return res, resolved
+
+    def test_multiple_captchas_are_solved_in_sequence(self, monkeypatch):
+        # Interstitial first, then an embedded widget on the final page: both
+        # must be resolved.
+        res, resolved = self._run_evil_logic(
+            monkeypatch, ["cloudflare", "fcaptcha", None]
+        )
+        assert resolved == ["cloudflare", "fcaptcha"]
+        assert res.message == "Challenge solved!"
+
+    def test_repeated_detection_does_not_resolve_twice(self, monkeypatch):
+        # A service that re-detects without ever clearing must terminate the
+        # loop instead of re-resolving until the request timeout.
+        res, resolved = self._run_evil_logic(
+            monkeypatch, ["fcaptcha", "fcaptcha"]
+        )
+        assert resolved == ["fcaptcha"]
+
+    def test_no_detection_keeps_not_detected_message(self, monkeypatch):
+        res, resolved = self._run_evil_logic(monkeypatch, [None])
+        assert resolved == []
+        assert res.message == "Challenge not detected!"
