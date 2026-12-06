@@ -103,9 +103,15 @@ def _drive_cdp_arm(port, switch_enabled):
         return None
 
     args = [
-        chrome, "--headless=new", "--no-sandbox", "--no-first-run", "--disable-dev-shm-usage",
-        f"--user-data-dir={tempfile.mkdtemp()}", "--remote-debugging-port=0",
-        "--remote-allow-origins=*", "about:blank",
+        chrome,
+        "--headless=new",
+        "--no-sandbox",
+        "--no-first-run",
+        "--disable-dev-shm-usage",
+        f"--user-data-dir={tempfile.mkdtemp()}",
+        "--remote-debugging-port=0",
+        "--remote-allow-origins=*",
+        "about:blank",
     ]
     if switch_enabled:
         args.insert(1, "--stealth-input-timing")
@@ -153,9 +159,7 @@ def _drive_cdp_arm(port, switch_enabled):
                     pass
                 time.sleep(0.03)
         time.sleep(1.0)
-        res = cmd("Runtime.evaluate", {
-            "expression": "JSON.stringify(window.probeEvents)",
-            "returnByValue": True})
+        res = cmd("Runtime.evaluate", {"expression": "JSON.stringify(window.probeEvents)", "returnByValue": True})
         return json.loads(res["result"]["value"])
     finally:
         proc.terminate()
@@ -221,7 +225,8 @@ class TestInputTiming(unittest.TestCase):
         # quantization shape. Require a wider inter-event delta range than the
         # switch-off arm without forbidding future/non-monotonic timestamps.
         self.assertGreater(
-            on_stats["delta_range"], off_stats["delta_range"] + 0.5,
+            on_stats["delta_range"],
+            off_stats["delta_range"] + 0.5,
             "patched arm should show the recovered sub-3ms timestamp perturbation",
         )
 
@@ -233,25 +238,36 @@ class TestInputTiming(unittest.TestCase):
         import uuid
 
         import requests
+
         session = f"input-timing-{uuid.uuid4().hex[:8]}"
         try:
             with _ProbeServer() as probe:
                 r = requests.post(f"{base_url}/v1", json={"cmd": "sessions.create", "session": session}, timeout=60).json()
                 self.assertEqual(r.get("status"), "ok")
-                r = requests.post(f"{base_url}/v1", json={
-                    "cmd": "request.get", "session": session,
-                    "url": f"http://127.0.0.1:{probe.port}/probe.html",
-                    "actions": [
-                        {"type": "click", "selector": "//div[@id='pad']", "humanLike": True},
-                        {"type": "click", "selector": "//input[@id='field']", "humanLike": True},
-                    ],
-                    "maxTimeout": 60000,
-                }, timeout=90).json()
+                r = requests.post(
+                    f"{base_url}/v1",
+                    json={
+                        "cmd": "request.get",
+                        "session": session,
+                        "url": f"http://127.0.0.1:{probe.port}/probe.html",
+                        "actions": [
+                            {"type": "click", "selector": "//div[@id='pad']", "humanLike": True},
+                            {"type": "click", "selector": "//input[@id='field']", "humanLike": True},
+                        ],
+                        "maxTimeout": 60000,
+                    },
+                    timeout=90,
+                ).json()
                 self.assertEqual(r.get("status"), "ok", r.get("message"))
-                r = requests.post(f"{base_url}/v1", json={
-                    "cmd": "sessions.eval", "session": session,
-                    "script": "return JSON.stringify(window.probeEvents);",
-                }, timeout=30).json()
+                r = requests.post(
+                    f"{base_url}/v1",
+                    json={
+                        "cmd": "sessions.eval",
+                        "session": session,
+                        "script": "return JSON.stringify(window.probeEvents);",
+                    },
+                    timeout=30,
+                ).json()
                 events = json.loads((r.get("solution") or {}).get("evalResult") or "[]")
                 stats = _check_deterministic_invariants(self, events, "production-path")
                 print(f"\n  production-path: {stats}")
