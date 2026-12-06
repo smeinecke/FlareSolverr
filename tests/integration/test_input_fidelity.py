@@ -44,9 +44,9 @@ function rec(e) {
   });
 }
 const pad = document.getElementById('pad');
-for (const type of ['pointerdown','pointerup','keydown','keyup']) {
-  pad.addEventListener(type, rec);
-}
+pad.addEventListener('pointerdown', rec);
+pad.addEventListener('pointerup', rec);
+// key events target the focused element (body) and bubble to document
 document.addEventListener('keydown', rec);
 document.addEventListener('keyup', rec);
 </script>
@@ -71,14 +71,14 @@ def _drive(port, switch_enabled, extra=None):
     if not chrome or not os.path.exists(chrome):
         return None
 
-    debug_port = 19600 + (1 if switch_enabled else 0)
+    profile_dir = tempfile.TemporaryDirectory()
     args = [
         chrome,
         "--headless=new",
         "--no-first-run",
         "--disable-dev-shm-usage",
-        f"--user-data-dir={tempfile.mkdtemp()}",
-        f"--remote-debugging-port={debug_port}",
+        f"--user-data-dir={profile_dir.name}",
+        "--remote-debugging-port=0",
         "--remote-allow-origins=*",
         "about:blank",
     ]
@@ -86,6 +86,18 @@ def _drive(port, switch_enabled, extra=None):
         args.insert(1, "--stealth-input-fidelity")
     proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
+        # chrome picks an ephemeral debug port and records it in the profile
+        port_file = os.path.join(profile_dir.name, "DevToolsActivePort")
+        debug_port = None
+        for _ in range(60):
+            try:
+                with open(port_file) as f:
+                    debug_port = int(f.readline().strip())
+                break
+            except (OSError, ValueError):
+                time.sleep(0.25)
+        if debug_port is None:
+            return None
         ws_url = None
         for _ in range(60):
             try:
@@ -115,7 +127,6 @@ def _drive(port, switch_enabled, extra=None):
             cmd("Input.dispatchMouseEvent", {"type": t, "x": 300, "y": 220, "button": "left", "clickCount": 1})
             time.sleep(0.05)
         # Enter key without explicit code
-        cmd("Runtime.evaluate", {"expression": "document.getElementById('pad').focus()"})
         for t in ("keyDown", "keyUp"):
             cmd("Input.dispatchKeyEvent", {"type": t, "key": "Enter"})
             time.sleep(0.05)
@@ -132,6 +143,7 @@ def _drive(port, switch_enabled, extra=None):
             proc.wait(5)
         except Exception:
             proc.kill()
+        profile_dir.cleanup()
 
 
 class _ProbeServer:

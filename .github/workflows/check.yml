@@ -361,7 +361,12 @@ jobs:
             pgrep -af "/tmp/chromium/chrome" | head -3
             exit 1
           fi
-          pgrep -af "stealth-input-timing" | grep -q chrome && echo "chrome carries --stealth-input-timing"
+          if pgrep -af "stealth-input-timing" | grep -q chrome; then
+            echo "chrome carries --stealth-input-timing"
+          else
+            echo "ERROR: no chrome process with --stealth-input-timing"
+            exit 1
+          fi
           curl -s -X POST http://127.0.0.1:8191/v1 -H 'Content-Type: application/json' \
             -d '{"cmd": "sessions.destroy", "session": "flagcheck"}' > /dev/null
 
