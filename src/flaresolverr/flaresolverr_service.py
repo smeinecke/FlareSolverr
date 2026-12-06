@@ -1574,6 +1574,17 @@ def _get_download_content(driver: BrowserContext, url: str) -> tuple[str, bool, 
     return page_source or "", False, None
 
 
+def _consume_driver_stash(driver: BrowserContext, attr: str) -> str | None:
+    """Read and clear a stashed value so it surfaces only in the response of
+    the request that produced it - stashes must not leak into later responses
+    on the same session (tokens expire server-side)."""
+    value = getattr(driver, attr, None)
+    if value:
+        setattr(driver, attr, None)
+        return value
+    return None
+
+
 def _build_challenge_result(
     req: V1RequestBase,
     driver: BrowserContext,
@@ -1587,14 +1598,9 @@ def _build_challenge_result(
     # return values through the manager interface. Consume-and-clear: tokens
     # expire server-side, so a stale stash must not leak into responses of
     # later requests on the same session.
-    fcaptcha_token = getattr(driver, "_flaresolverr_fcaptcha_token", None)
-    if fcaptcha_token:
-        challenge_res.fcaptcha_token = fcaptcha_token
-        driver._flaresolverr_fcaptcha_token = None  # pyright: ignore[reportAttributeAccessIssue]
-    privatecaptcha_token = getattr(driver, "_flaresolverr_privatecaptcha_token", None)
-    if privatecaptcha_token:
-        challenge_res.privatecaptcha_token = privatecaptcha_token
-        driver._flaresolverr_privatecaptcha_token = None  # pyright: ignore[reportAttributeAccessIssue]
+    challenge_res.fcaptcha_token = _consume_driver_stash(driver, "_flaresolverr_fcaptcha_token")
+    challenge_res.privatecaptcha_token = _consume_driver_stash(driver, "_flaresolverr_privatecaptcha_token")
+    challenge_res.altcha_payload = _consume_driver_stash(driver, "_flaresolverr_altcha_payload")
 
     # postDataRaw stashes the real XHR result on the driver object (immune to
     # later navigation); window globals remain the fallback for flows where

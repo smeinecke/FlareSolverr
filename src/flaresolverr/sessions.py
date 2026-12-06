@@ -23,7 +23,7 @@ class SessionLimitExceededError(Exception):
 
 # Challenge services enabled by default for sessions and requests that do not
 # pass explicit enabledServices. Keep in sync with API.md.
-DEFAULT_ENABLED_SERVICES = ["cloudflare", "ddos_guard", "powblock", "fcaptcha", "privatecaptcha"]
+DEFAULT_ENABLED_SERVICES = ["cloudflare", "ddos_guard", "powblock", "fcaptcha", "privatecaptcha", "altcha"]
 
 
 def _process_alive(pid: int) -> bool:

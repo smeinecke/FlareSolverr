@@ -995,3 +995,173 @@ class TestMultiCaptchaResolution:
         res, resolved = self._run_evil_logic(monkeypatch, [None])
         assert resolved == []
         assert res.message == "Challenge not detected!"
+
+
+class TestAltchaService:
+    @pytest.fixture
+    def svc(self):
+        from flaresolverr.services.altcha import AltchaService
+
+        return AltchaService()
+
+    @staticmethod
+    def _driver(states):
+        """Driver mock whose execute_script returns queued probe states."""
+        driver = MagicMock()
+        queue = list(states)
+
+        def execute_script(script, *_args):
+            if "scrollIntoView" in script:
+                return None
+            if "verify" in script:
+                return True
+            return queue.pop(0) if queue else {}
+
+        driver.execute_script.side_effect = execute_script
+        return driver
+
+    @staticmethod
+    def _checkbox(displayed=True):
+        checkbox = MagicMock()
+        checkbox.is_displayed.return_value = displayed
+        return checkbox
+
+    def test_name(self, svc):
+        assert svc.name == "altcha"
+
+    def test_detect_true(self, svc):
+        driver = _make_driver()
+        driver.execute_script.return_value = True
+        assert svc.detect(driver) is True
+
+    def test_detect_false(self, svc):
+        driver = _make_driver()
+        driver.execute_script.return_value = False
+        assert svc.detect(driver) is False
+
+    def test_detect_swallows_navigation_errors(self, svc):
+        driver = _make_driver()
+        driver.execute_script.side_effect = WebDriverException("aborted by navigation")
+        assert svc.detect(driver) is False
+
+    @patch("flaresolverr.services.altcha.time.sleep")
+    def test_detect_waits_for_widget_upgrade(self, mock_sleep, svc):
+        # The element is in the server HTML immediately but upgrades async:
+        # detect must grace-wait for the .altcha root rather than missing it.
+        from flaresolverr.services import altcha as altcha_mod
+
+        driver = MagicMock()
+        detect_queue = [False, False, True]
+
+        def execute_script(script, *_args):
+            if script == altcha_mod.DETECT_SCRIPT:
+                return detect_queue.pop(0) if detect_queue else False
+            if script == altcha_mod.PRESENT_SCRIPT:
+                return True
+            return False
+
+        driver.execute_script.side_effect = execute_script
+        assert svc.detect(driver) is True
+
+    @patch("flaresolverr.services.altcha.UPGRADE_GRACE_SECONDS", 0.01)
+    @patch("flaresolverr.services.altcha.time.sleep")
+    def test_detect_bails_when_upgraded_and_nothing_to_solve(self, mock_sleep, svc):
+        # Once the .altcha root exists but detect stays false (already solved
+        # or terminal state), the grace must end immediately.
+        from flaresolverr.services import altcha as altcha_mod
+
+        driver = MagicMock()
+
+        def execute_script(script, *_args):
+            if script == altcha_mod.DETECT_SCRIPT:
+                return False
+            if script == altcha_mod.PRESENT_SCRIPT:
+                return True
+            return True  # upgraded probe: .altcha root exists
+
+        driver.execute_script.side_effect = execute_script
+        assert svc.detect(driver) is False
+
+    @patch("flaresolverr.services.altcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_clicks_checkbox_and_stashes_payload(self, mock_click, mock_sleep, svc):
+        driver = self._driver([{"payload": "pay-altcha", "widgetState": "verified"}])
+        driver.find_elements.return_value = [self._checkbox()]
+
+        svc.resolve(driver)
+
+        mock_click.assert_called_once()
+        assert driver._flaresolverr_altcha_payload == "pay-altcha"
+
+    @patch("flaresolverr.services.altcha.CLICK_TIMEOUT_SECONDS", 0.2)
+    @patch("flaresolverr.services.altcha.SOLVE_TIMEOUT_SECONDS", 0.5)
+    @patch("flaresolverr.services.altcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_falls_back_to_verify_when_click_yields_nothing(self, mock_click, mock_sleep, svc):
+        # First wait expires without payload; the verify() retry then solves.
+        driver = self._driver([{}, {}, {"payload": "pay-retry", "widgetState": "verified"}])
+        driver.find_elements.return_value = [self._checkbox()]
+
+        svc.resolve(driver)
+
+        mock_click.assert_called_once()
+        assert driver._flaresolverr_altcha_payload == "pay-retry"
+
+    @patch("flaresolverr.services.altcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_uses_verify_when_no_checkbox_clickable(self, mock_click, mock_sleep, svc):
+        driver = self._driver([{"payload": "pay-hidden", "widgetState": "verified"}])
+        driver.find_elements.return_value = []
+
+        svc.resolve(driver)
+
+        mock_click.assert_not_called()
+        assert driver._flaresolverr_altcha_payload == "pay-hidden"
+
+    @patch("flaresolverr.services.altcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_bails_out_of_wait_on_widget_error(self, mock_click, mock_sleep, svc):
+        driver = self._driver([{"widgetState": "error"}] * 30)
+        driver.find_elements.return_value = [self._checkbox()]
+
+        with pytest.raises(RuntimeError, match="did not produce a solution"):
+            svc.resolve(driver)
+
+    @patch("flaresolverr.services.altcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_bails_out_of_wait_on_widget_expired(self, mock_click, mock_sleep, svc):
+        driver = self._driver([{"widgetState": "expired"}] * 30)
+        driver.find_elements.return_value = [self._checkbox()]
+
+        with pytest.raises(RuntimeError, match="did not produce a solution"):
+            svc.resolve(driver)
+
+    @patch("flaresolverr.services.altcha.CLICK_TIMEOUT_SECONDS", 0.2)
+    @patch("flaresolverr.services.altcha.SOLVE_TIMEOUT_SECONDS", 0.5)
+    @patch("flaresolverr.services.altcha.time.sleep")
+    @patch("flaresolverr.utils._human_like_click")
+    def test_resolve_raises_after_timeout_without_payload(self, mock_click, mock_sleep, svc):
+        driver = self._driver([{}])
+        driver.find_elements.return_value = []
+
+        with pytest.raises(RuntimeError, match="did not produce a solution"):
+            svc.resolve(driver)
+
+    def test_checkbox_skips_hidden_elements(self, svc):
+        # Hidden light-DOM checkboxes are skipped; the shadow fallback finds
+        # no altcha-widget hosts, so the search comes up empty.
+        driver = _make_driver()
+
+        def find_elements(_by, selector):
+            if selector == "altcha-widget input[type='checkbox']":
+                return [self._checkbox(displayed=False)]
+            return []
+
+        driver.find_elements.side_effect = find_elements
+        assert svc._find_checkbox(driver) is None
+
+    def test_debug_info_masks_payload(self, svc):
+        driver = self._driver([{"payload": "secret", "widgetState": "verified"}])
+        info = svc.get_debug_info(driver)
+        assert info["payload"] is True
+        assert info["service"] == "altcha"

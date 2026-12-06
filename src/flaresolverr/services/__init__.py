@@ -1,5 +1,6 @@
 """Challenge services package."""
 
+from flaresolverr.services.altcha import AltchaService
 from flaresolverr.services.base import ChallengeService
 from flaresolverr.services.brave import BraveService
 from flaresolverr.services.cloudflare import CloudflareService
@@ -11,6 +12,7 @@ from flaresolverr.services.privatecaptcha import PrivateCaptchaService
 
 __all__ = [
     "SERVICE_MANAGER",
+    "AltchaService",
     "BraveService",
     "ChallengeService",
     "CloudflareService",
@@ -28,3 +30,4 @@ SERVICE_MANAGER.register(PowBlockService())
 SERVICE_MANAGER.register(BraveService())
 SERVICE_MANAGER.register(FCaptchaService())
 SERVICE_MANAGER.register(PrivateCaptchaService())
+SERVICE_MANAGER.register(AltchaService())
