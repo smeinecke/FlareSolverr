@@ -44,9 +44,9 @@ function rec(e) {
   });
 }
 const pad = document.getElementById('pad');
-for (const type of ['pointerdown','pointerup','keydown','keyup']) {
-  pad.addEventListener(type, rec);
-}
+pad.addEventListener('pointerdown', rec);
+pad.addEventListener('pointerup', rec);
+// key events target the focused element (body) and bubble to document
 document.addEventListener('keydown', rec);
 document.addEventListener('keyup', rec);
 </script>
@@ -71,16 +71,34 @@ def _drive(port, switch_enabled, extra=None):
     if not chrome or not os.path.exists(chrome):
         return None
 
-    debug_port = 19600 + (1 if switch_enabled else 0)
+    profile_dir = tempfile.TemporaryDirectory()
     args = [
-        chrome, "--headless=new", "--no-first-run", "--disable-dev-shm-usage",
-        f"--user-data-dir={tempfile.mkdtemp()}", f"--remote-debugging-port={debug_port}",
-        "--remote-allow-origins=*", "about:blank",
+        chrome,
+        "--headless=new",
+        "--no-sandbox",
+        "--no-first-run",
+        "--disable-dev-shm-usage",
+        f"--user-data-dir={profile_dir.name}",
+        "--remote-debugging-port=0",
+        "--remote-allow-origins=*",
+        "about:blank",
     ]
     if switch_enabled:
         args.insert(1, "--stealth-input-fidelity")
     proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
+        # chrome picks an ephemeral debug port and records it in the profile
+        port_file = os.path.join(profile_dir.name, "DevToolsActivePort")
+        debug_port = None
+        for _ in range(60):
+            try:
+                with open(port_file) as f:
+                    debug_port = int(f.readline().strip())
+                break
+            except (OSError, ValueError):
+                time.sleep(0.25)
+        if debug_port is None:
+            return None
         ws_url = None
         for _ in range(60):
             try:
@@ -110,7 +128,6 @@ def _drive(port, switch_enabled, extra=None):
             cmd("Input.dispatchMouseEvent", {"type": t, "x": 300, "y": 220, "button": "left", "clickCount": 1})
             time.sleep(0.05)
         # Enter key without explicit code
-        cmd("Runtime.evaluate", {"expression": "document.getElementById('pad').focus()"})
         for t in ("keyDown", "keyUp"):
             cmd("Input.dispatchKeyEvent", {"type": t, "key": "Enter"})
             time.sleep(0.05)
@@ -119,9 +136,7 @@ def _drive(port, switch_enabled, extra=None):
             cmd("Input.dispatchKeyEvent", {"type": t, "key": "Enter", "code": "KeyZ"})
             time.sleep(0.05)
         time.sleep(0.8)
-        res = cmd("Runtime.evaluate", {
-            "expression": "JSON.stringify(window.probeEvents)",
-            "returnByValue": True})
+        res = cmd("Runtime.evaluate", {"expression": "JSON.stringify(window.probeEvents)", "returnByValue": True})
         return json.loads(res["result"]["value"])
     finally:
         proc.terminate()
@@ -129,6 +144,7 @@ def _drive(port, switch_enabled, extra=None):
             proc.wait(5)
         except Exception:
             proc.kill()
+        profile_dir.cleanup()
 
 
 class _ProbeServer:
@@ -219,8 +235,71 @@ class TestInputFidelity(unittest.TestCase):
         self.assertEqual(on_pressure, 0.5, "patched arm must derive realistic pressure")
         on_codes = enter_codes(on_events)
         self.assertIn("Enter", on_codes, "patched arm must synthesize DOM code for Enter")
-        self.assertNotIn("", [c for c in enter_codes(on_events) if c != "KeyZ"],
-                         "patched arm must not leave synthesized codes empty")
+        self.assertNotIn("", [c for c in enter_codes(on_events) if c != "KeyZ"], "patched arm must not leave synthesized codes empty")
+
+    def test_production_path_fidelity(self):
+        """Click input through the real server actions pipeline.
+
+        Strict assertions only when STEALTH_INPUT_FIDELITY is set in the
+        test environment - the dedicated CI arm sets it for both the
+        server and the test run, making this end-to-end proof that the
+        env gate -> utils.py -> chrome launch -> patch chain works.
+        """
+        base_url = os.environ.get("FLARESOLVERR_URL")
+        if not base_url:
+            self.skipTest("FLARESOLVERR_URL not set")
+        import uuid
+
+        import requests
+
+        session = f"input-fidelity-{uuid.uuid4().hex[:8]}"
+        try:
+            with _ProbeServer() as probe:
+                r = requests.post(f"{base_url}/v1", json={"cmd": "sessions.create", "session": session}, timeout=60).json()
+                self.assertEqual(r.get("status"), "ok")
+                r = requests.post(
+                    f"{base_url}/v1",
+                    json={
+                        "cmd": "request.get",
+                        "session": session,
+                        "url": f"http://127.0.0.1:{probe.port}/probe.html",
+                        "actions": [
+                            {"type": "click", "selector": "//div[@id='pad']", "humanLike": True},
+                        ],
+                        "maxTimeout": 60000,
+                    },
+                    timeout=90,
+                ).json()
+                self.assertEqual(r.get("status"), "ok", r.get("message"))
+                r = requests.post(
+                    f"{base_url}/v1",
+                    json={
+                        "cmd": "sessions.eval",
+                        "session": session,
+                        "script": "return JSON.stringify(window.probeEvents);",
+                    },
+                    timeout=30,
+                ).json()
+                events = json.loads((r.get("solution") or {}).get("evalResult") or "[]")
+        finally:
+            try:
+                requests.post(f"{base_url}/v1", json={"cmd": "sessions.destroy", "session": session}, timeout=15)
+            except Exception:
+                pass
+
+        downs = [e for e in events if e["type"] == "pointerdown"]
+        self.assertTrue(downs, "no pointerdown captured through production path")
+        for e in events:
+            self.assertTrue(e["isTrusted"], f"untrusted {e['type']} in production path")
+        pressure = downs[0]["pressure"]
+        print(f"\n  production-path pointerdown.pressure: {pressure}")
+        if os.environ.get("STEALTH_INPUT_FIDELITY", "").lower() not in ("1", "true"):
+            print("  STEALTH_INPUT_FIDELITY not set on test side - strict assertions skipped")
+            return
+        if not _manifest_has_fidelity():
+            print("  binary manifest lacks input-fidelity - strict assertions skipped")
+            return
+        self.assertEqual(pressure, 0.5, "production pipeline must carry the patch behavior end-to-end")
 
 
 if __name__ == "__main__":

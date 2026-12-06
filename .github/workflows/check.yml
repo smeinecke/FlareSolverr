@@ -284,6 +284,109 @@ jobs:
         run: |
           uv run pytest tests/integration/test_backends.py -vv -m integration -k "${{ matrix.backend }}"
 
+  experimental-stealth-flags:
+    name: Experimental stealth flags (custom_chromium)
+    needs: backend-matrix
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Cache uv
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/uv
+            ~/.cache/pip
+          key: uv-cache-${{ hashFiles('**/pyproject.toml') }}
+          restore-keys: |
+            uv-cache-
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+
+      - name: Install base dependencies
+        run: |
+          uv sync --group dev --extra test
+
+      - name: Extract custom Chromium binary
+        run: |
+          docker pull ghcr.io/${{ github.repository_owner }}/chromium-stealth:latest
+          docker create --name stealth-extract ghcr.io/${{ github.repository_owner }}/chromium-stealth:latest
+          mkdir -p /tmp/chromium
+          docker cp stealth-extract:/opt/chromium/. /tmp/chromium/
+          docker rm stealth-extract
+          chmod +x /tmp/chromium/chrome /tmp/chromium/chromedriver || true
+          /tmp/chromium/chrome --version
+
+      - name: Start FlareSolverr server with experimental input flags
+        env:
+          DRIVER_BACKEND: custom_chromium
+          HEADLESS: "true"
+          PORT: "8191"
+          CHROME_EXE_PATH: /tmp/chromium/chrome
+          FLARESOLVERR_CUSTOM_CHROMIUM: "true"
+          STEALTH_MODE: standard
+          STEALTH_INPUT_TIMING: "1"
+          STEALTH_INPUT_FIDELITY: "1"
+        run: |
+          nohup uv run python -m flaresolverr.flaresolverr > /tmp/flaresolverr-exp.log 2>&1 &
+          for i in {1..90}; do
+            if curl -fsS http://127.0.0.1:8191/ >/dev/null 2>&1; then
+              echo "FlareSolverr is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "FlareSolverr failed to start"
+          cat /tmp/flaresolverr-exp.log
+          exit 1
+
+      - name: Verify chrome launched with experimental flags
+        run: |
+          curl -s -X POST http://127.0.0.1:8191/v1 -H 'Content-Type: application/json' \
+            -d '{"cmd": "sessions.create", "session": "flagcheck"}' > /dev/null
+          sleep 3
+          if pgrep -af "stealth-input-fidelity" | grep -q chrome; then
+            echo "chrome carries --stealth-input-fidelity"
+          else
+            echo "ERROR: no chrome process with --stealth-input-fidelity"
+            pgrep -af "/tmp/chromium/chrome" | head -3
+            exit 1
+          fi
+          if pgrep -af "stealth-input-timing" | grep -q chrome; then
+            echo "chrome carries --stealth-input-timing"
+          else
+            echo "ERROR: no chrome process with --stealth-input-timing"
+            exit 1
+          fi
+          curl -s -X POST http://127.0.0.1:8191/v1 -H 'Content-Type: application/json' \
+            -d '{"cmd": "sessions.destroy", "session": "flagcheck"}' > /dev/null
+
+      - name: Run input fidelity and timing tests end-to-end
+        env:
+          FLARESOLVERR_URL: http://127.0.0.1:8191
+          DRIVER_BACKEND: custom_chromium
+          CHROME_EXE_PATH: /tmp/chromium/chrome
+          STEALTH_INPUT_TIMING: "1"
+          STEALTH_INPUT_FIDELITY: "1"
+        run: |
+          uv run pytest tests/integration/test_input_fidelity.py tests/integration/test_input_timing.py -vv -m integration
+
+      - name: Stop FlareSolverr
+        if: always()
+        run: |
+          pkill -f "flaresolverr.flaresolverr" || true
+          cat /tmp/flaresolverr-exp.log || true
+
   full-integration-matrix:
     name: Full Integration Tests (${{ matrix.backend }})
     needs: backend-matrix
