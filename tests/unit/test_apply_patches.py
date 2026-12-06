@@ -24,6 +24,7 @@ V151_SNIPPET = textwrap.dedent(
     """\
     #include "base/check.h"
     #include "base/memory/raw_ptr.h"
+    #include "base/task/single_thread_task_runner.h"
 
     base::TimeTicks GetEventTimeTicks(const std::optional<double>& timestamp) {
       // Convert timestamp, in seconds since unix epoch, to an event timestamp
@@ -60,11 +61,11 @@ def test_anchor_applies_cleanly(fake_tree):
     assert applier.errors == 0
     out = (fake_tree / INPUT_HANDLER_REL).read_text()
     assert "stealth-input-timing" in out
-    assert "base::RandDouble()" in out
-    assert 'if (!stealth_input_timing) {\n      return now;\n    }' in out
-    # includes inserted
+    assert "x * 1664525u + 1013904223u" in out
+    assert "x % 3000u" in out
+    assert 'if (!stealth_input_timing) {' in out
     assert '#include "base/command_line.h"' in out
-    assert '#include "base/rand_util.h"' in out
+    assert '#include "base/time/time_override.h"' in out
 
 
 def test_explicit_timestamp_semantics_preserved(fake_tree):
@@ -77,11 +78,11 @@ def test_explicit_timestamp_semantics_preserved(fake_tree):
 def test_no_switch_behavior_is_passthrough(fake_tree):
     _run()
     out = (fake_tree / INPUT_HANDLER_REL).read_text()
-    # stock behavior returns unchanged when the switch is absent: the guard
-    # must return `now` before any reshaping
+    # switch-off behavior returns the unperturbed live-tick conversion before
+    # the perturbation branch.
     guard_pos = out.find("if (!stealth_input_timing)")
-    reshape_pos = out.find("base::RandDouble()")
-    assert 0 < guard_pos < reshape_pos
+    perturb_pos = out.find("x * 1664525u + 1013904223u")
+    assert 0 < guard_pos < perturb_pos
 
 
 def test_idempotent_on_rerun(fake_tree):
@@ -92,7 +93,7 @@ def test_idempotent_on_rerun(fake_tree):
     out = (fake_tree / INPUT_HANDLER_REL).read_text()
     # exactly one copy of the reshaping code
     assert out.count("stealth-input-timing") - out.count('"stealth-input-timing"') == 0
-    assert out.count("base::RandDouble() < 0.3") == 1
+    assert out.count("x = x * 1664525u + 1013904223u") == 1
 
 
 def test_missing_anchor_reports_error(fake_tree):
