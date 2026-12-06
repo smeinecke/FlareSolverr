@@ -568,10 +568,7 @@ def _custom_chromium_launch_args(effective_stealth_mode: str) -> list[str]:
         # timestamps toward OS-level input shapes and is only passed when
         # explicitly enabled, the binary manifest advertises the patch, and
         # STEALTH_OMIT_FLAGS does not remove it (ablation path).
-        if (
-            os.environ.get("STEALTH_INPUT_TIMING", "").lower() in ("1", "true")
-            and _custom_chromium_has_patch("input-timing")
-        ):
+        if os.environ.get("STEALTH_INPUT_TIMING", "").lower() in ("1", "true") and _custom_chromium_has_patch("input-timing"):
             stealth_switches.append("--stealth-input-timing")
         for switch in stealth_switches:
             name = switch.lstrip("-").split("=", 1)[0]
