@@ -103,7 +103,7 @@ def _drive_cdp_arm(port, switch_enabled):
         return None
 
     args = [
-        chrome, "--headless=new", "--no-first-run", "--disable-dev-shm-usage",
+        chrome, "--headless=new", "--no-sandbox", "--no-first-run", "--disable-dev-shm-usage",
         f"--user-data-dir={tempfile.mkdtemp()}", "--remote-debugging-port=0",
         "--remote-allow-origins=*", "about:blank",
     ]

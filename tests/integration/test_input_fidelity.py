@@ -75,6 +75,7 @@ def _drive(port, switch_enabled, extra=None):
     args = [
         chrome,
         "--headless=new",
+        "--no-sandbox",
         "--no-first-run",
         "--disable-dev-shm-usage",
         f"--user-data-dir={profile_dir.name}",
