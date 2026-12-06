@@ -1,3 +1,4 @@
+import functools
 import glob
 import hashlib
 import json
@@ -44,6 +45,7 @@ from selenium.webdriver.chrome.service import Service as ChromeService
 from selenium.webdriver.chrome.webdriver import WebDriver
 
 from flaresolverr import undetected_chromedriver as uc  # type: ignore[import-untyped]
+from flaresolverr.stealth_profile import DEFAULT_PROFILE, StealthProfile, resolve_stealth_profile
 
 FLARESOLVERR_VERSION: str | None = None
 PLATFORM_VERSION: str | None = None
@@ -493,25 +495,32 @@ def _build_stealth_extension_dir() -> tuple[str, str]:
     return temp_dir, ext_id
 
 
-def _limit_cpu_affinity() -> None:
-    """Restrict the Chrome process to a plausible consumer CPU count.
+def _limit_cpu_affinity(cores: int = 16) -> None:
+    """Restrict the Chrome process to the profile's CPU core count.
 
     navigator.hardwareConcurrency reflects the number of online CPUs visible
     to the renderer process. By setting the child process affinity to the
-    first 16 logical CPUs we keep the reported value <= 16 on servers with
-    many cores (32, 64, ...) without patching the browser binary. This is a
+    first `cores` logical CPUs of the already-allowed set we keep the
+    reported value at the coherent profile value on servers with many cores
+    (32, 64, ...) without patching the browser binary. This is a
     process-level, native configuration that propagates to Web Workers and
-    SharedWorkers because they inherit the renderer's affinity mask.
+    SharedWorkers because they inherit the renderer's affinity mask. Hosts
+    or containers with fewer CPUs than the profile keep their real lower
+    count - the profile cannot add cores the machine does not have.
     """
     try:
-        total = os.cpu_count()
-        if total and total > 16:
-            os.sched_setaffinity(0, set(range(16)))
+        allowed = sorted(os.sched_getaffinity(0))
+        if len(allowed) > cores:
+            os.sched_setaffinity(0, set(allowed[:cores]))
     except (OSError, AttributeError):
         pass
 
 
-def _custom_chromium_launch_args(effective_stealth_mode: str) -> list[str]:
+def _custom_chromium_launch_args(
+    effective_stealth_mode: str,
+    profile: StealthProfile | None = None,
+    seed: int | None = None,
+) -> list[str]:
     """Launch args for the stealth-patched Chromium build.
 
     Shared between the UC ChromeOptions path and backends that take raw
@@ -579,13 +588,32 @@ def _custom_chromium_launch_args(effective_stealth_mode: str) -> list[str]:
         # Patch 17 is opt-in experimental like the input patches. The value
         # is parameterized: a positive integer is passed through as MiB,
         # "1"/"true" passes the bare switch so the binary applies its
-        # deterministic in-range default.
+        # seed-derived in-range default.
         quota_env = os.environ.get("STEALTH_STORAGE_QUOTA", "").strip()
         if quota_env and _custom_chromium_has_patch("storage-quota"):
             if quota_env.lower() in ("1", "true"):
                 stealth_switches.append("--stealth-storage-quota")
             elif quota_env.isdigit() and int(quota_env) > 0:
                 stealth_switches.append(f"--stealth-storage-quota={int(quota_env)}")
+        # The master profile seed (issue #196). Binaries without a consuming
+        # patch ignore it harmlessly; renderer forwarding only exists once
+        # the binary carries the forwarding entry, so the switch is inert on
+        # older builds either way. Passed whenever a seed was resolved so
+        # seed-derived native surfaces (Patch 17 quota default, later noise
+        # patches) stay reproducible from the logged seed.
+        if seed is not None:
+            stealth_switches.append(f"--stealth-profile-seed={seed}")
+        # Patch 18: screen.availWidth/availHeight work-area override. This is
+        # the one geometry surface with no config channel (the CDP metrics
+        # override has no avail parameters). Manifest-gated so the runtime
+        # deploys safely before the rebuilt binary exists. deviceMemory is
+        # carried in the same patch: Chromium exposes the host's real memory
+        # (power-of-two quantized, not capped at 8), contradicting low-core
+        # laptop profiles on big hosts, so the coherent profile RAM class is
+        # passed verbatim.
+        if profile is not None and _custom_chromium_has_patch("screen-avail"):
+            stealth_switches.append(f"--stealth-screen-avail-size={profile.avail_width},{profile.avail_height}")
+            stealth_switches.append(f"--stealth-device-memory={profile.ram_gb}")
         for switch in stealth_switches:
             name = switch.lstrip("-").split("=", 1)[0]
             if name not in omit_flags:
@@ -597,16 +625,26 @@ def _custom_chromium_launch_args(effective_stealth_mode: str) -> list[str]:
     return args
 
 
-def _build_chrome_options(effective_stealth_mode: str, load_extension: bool = False) -> ChromeOptions:
+def _build_chrome_options(
+    effective_stealth_mode: str,
+    load_extension: bool = False,
+    profile: StealthProfile | None = None,
+    seed: int | None = None,
+) -> ChromeOptions:
     """Build and configure ChromeOptions based on settings.
 
     `load_extension` controls whether the DisableLoadExtensionCommandLineSwitch
     feature is disabled (required for --load-extension to work on newer Chrome).
     """
+    if profile is None:
+        profile = DEFAULT_PROFILE
     options = ChromeOptions()
     options.set_capability("unhandledPromptBehavior", "accept")
     options.add_argument("--no-sandbox")
-    options.add_argument("--window-size=1920,1080")
+    # The window is sized to the profile's work area, not the full screen:
+    # a maximized real browser never overlaps the desktop panel, so
+    # inner/outer height must not exceed screen.availHeight.
+    options.add_argument(f"--window-size={profile.width},{profile.avail_height}")
     options.add_argument("--disable-search-engine-choice-screen")
     options.add_argument("--disable-setuid-sandbox")
     options.add_argument("--disable-dev-shm-usage")
@@ -701,7 +739,7 @@ def _build_chrome_options(effective_stealth_mode: str, load_extension: bool = Fa
     if (custom or not minimal_fingerprint) and not _custom_chromium_has_patch("webdriver-false"):
         options.add_argument("--disable-blink-features=AutomationControlled")
 
-    for arg in _custom_chromium_launch_args(effective_stealth_mode):
+    for arg in _custom_chromium_launch_args(effective_stealth_mode, profile=profile, seed=seed):
         options.add_argument(arg)
 
     if disabled_features:
@@ -904,24 +942,36 @@ def _maybe_normalize_user_agent(driver: WebDriver, effective_stealth_mode: str) 
 
 
 def _apply_screen_size_override(driver: WebDriver) -> None:
-    """Override screen dimensions via CDP to avoid headless 800x600 default."""
+    """Override screen dimensions via CDP to avoid headless 800x600 default.
+
+    Viewport dimensions describe the work-area-fitting window while
+    screenWidth/screenHeight carry the profile's full physical screen, so
+    screen.* and the viewport agree the way a maximized real browser on a
+    paneled desktop does.
+    """
+    profile = getattr(driver, "_flaresolverr_profile", None) or DEFAULT_PROFILE
     try:
         sw = driver.execute_script("return screen.width")
         sh = driver.execute_script("return screen.height")
         if sw == 800 and sh == 600:
-            # Set viewport + screen to 1920x1080 (matches --window-size flag).
             driver.execute_cdp_cmd(
                 "Emulation.setDeviceMetricsOverride",
                 {
-                    "width": 1920,
-                    "height": 1080,
+                    "width": profile.width,
+                    "height": profile.avail_height,
                     "deviceScaleFactor": 1,
                     "mobile": False,
-                    "screenWidth": 1920,
-                    "screenHeight": 1080,
+                    "screenWidth": profile.width,
+                    "screenHeight": profile.height,
                 },
             )
-            logger.info("Applied screen size override: 1920x1080 (was 800x600 headless default).")
+            logger.info(
+                "Applied screen size override: %dx%d (screen %dx%d, was 800x600 headless default).",
+                profile.width,
+                profile.avail_height,
+                profile.width,
+                profile.height,
+            )
     except Exception as e:  # noqa: BLE001
         logger.debug("Screen size override skipped: %s", e)
 
@@ -1529,11 +1579,27 @@ def get_webdriver(
     # One-off drivers without a proxy launch without any extension.
     use_extension = for_session or _is_proxy_valid(proxy)
 
+    # Issue #196: one master seed per browser launch selects the coherent
+    # hardware profile. Resolution happens once here so every downstream
+    # surface (window size, CDP metrics, CPU affinity, native switches)
+    # derives from the same profile for this driver - concurrent sessions
+    # each carry their own independent identity.
+    profile, profile_seed = resolve_stealth_profile()
+    logger.info(
+        "Stealth profile '%s' selected (seed %d, %dx%d-%d, %d cores).",
+        profile.name,
+        profile_seed,
+        profile.width,
+        profile.height,
+        profile.panel_height,
+        profile.cores,
+    )
+
     try:
         proxy_ext_id = None
         if use_extension:
             proxy_ext_dir, proxy_ext_id = _build_stealth_extension_dir()
-        options = _build_chrome_options(effective_stealth_mode, load_extension=use_extension)
+        options = _build_chrome_options(effective_stealth_mode, load_extension=use_extension, profile=profile, seed=profile_seed)
         if proxy_ext_dir:
             options.add_argument(f"--load-extension={os.path.abspath(proxy_ext_dir)}")
         windows_headless = _configure_headless()
@@ -1567,8 +1633,7 @@ def get_webdriver(
             )
             if get_config_headless():
                 cmd.append("--headless=new")
-            cpu_count = os.cpu_count()
-            preexec = _limit_cpu_affinity if (os.name == "posix" and cpu_count is not None and cpu_count > 16) else None
+            preexec = functools.partial(_limit_cpu_affinity, profile.cores) if os.name == "posix" else None
             chrome_proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.DEVNULL,
@@ -1676,6 +1741,7 @@ def get_webdriver(
             shutil.rmtree(user_data_dir, ignore_errors=True)
         raise
 
+    driver._flaresolverr_profile = profile  # type: ignore[attr-defined]
     _maybe_normalize_user_agent(driver, effective_stealth_mode)
     _maybe_apply_stealth(driver, effective_stealth_mode)
 
@@ -1901,8 +1967,13 @@ def start_xvfb_display() -> None:
     if XVFB_DISPLAY is None:
         if Xvfb is None:
             raise RuntimeError("xvfbwrapper is required to start a virtual display")
-        width = int(os.environ.get("XVFB_WIDTH", "1920"))
-        height = int(os.environ.get("XVFB_HEIGHT", "1080"))
+        # The virtual display is a process-wide singleton shared by all
+        # sessions, so it cannot follow per-launch profiles; the profile
+        # dimensions are only the defaults and explicit env wins. Pinning
+        # STEALTH_PROFILE_SEED keeps headed mode deterministic.
+        xvfb_profile, _ = resolve_stealth_profile()
+        width = int(os.environ.get("XVFB_WIDTH", str(xvfb_profile.width)))
+        height = int(os.environ.get("XVFB_HEIGHT", str(xvfb_profile.height)))
         colordepth = int(os.environ.get("XVFB_COLORDEPTH", "24"))
         XVFB_DISPLAY = Xvfb(width=width, height=height, colordepth=colordepth)
         XVFB_DISPLAY.start()
