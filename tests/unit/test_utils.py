@@ -798,6 +798,32 @@ class TestChromeOptionsConsolidation:
         assert options.arguments.count("--foo=1") == 1
         assert "--bar" in options.arguments
 
+    def test_input_timing_off_by_default(self, monkeypatch):
+        monkeypatch.delenv("STEALTH_INPUT_TIMING", raising=False)
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-timing"])
+        assert "--stealth-input-timing" not in options.arguments
+
+    def test_input_timing_optin_with_manifest(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_INPUT_TIMING", "1")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-timing"])
+        assert "--stealth-input-timing" in options.arguments
+
+    def test_input_timing_absent_without_manifest(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_INPUT_TIMING", "1")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=[])
+        assert "--stealth-input-timing" not in options.arguments
+
+    def test_input_timing_omit_flags_ablation(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_INPUT_TIMING", "1")
+        monkeypatch.setenv("STEALTH_OMIT_FLAGS", "stealth-input-timing")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-timing"])
+        assert "--stealth-input-timing" not in options.arguments
+
+    def test_input_timing_off_in_stealth_off_mode(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_INPUT_TIMING", "1")
+        options = self._options(monkeypatch, stealth_mode="off", custom=True, patches=["input-timing"])
+        assert "--stealth-input-timing" not in options.arguments
+
     def test_webdriver_false_property_variant(self, monkeypatch):
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["webdriver-false"])
         # False-property variant: property must stay present -> no AutomationControlled removal.

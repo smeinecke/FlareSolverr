@@ -31,6 +31,7 @@ PATCH_IDS = [
     "icu-locale",  # Patch 10: ICU default locale in renderers
     "no-media-devices",  # Patch 11: enumerateDevices() -> empty list
     "chromedriver-cdc-removal",  # Patch 12: remove window.cdc_* injection
+    "input-timing",  # Patch 15: CDP input timestamp perturbation (opt-in)
 ]
 
 
@@ -637,7 +638,11 @@ class PatchApplier:
                 "  if (command_line.HasSwitch(switches::kLang)) {\n"
                 "    const std::string locale =\n"
                 "        command_line.GetSwitchValueASCII(switches::kLang);\n"
-                "    base::i18n::SetICUDefaultLocale(locale);\n"
+                "    std::optional<base::i18n::LanguageTag> lang_tag =\n"
+                "        base::i18n::GetLanguageTagFromString(locale);\n"
+                '    CHECK(lang_tag.has_value()) << "Invalid language tag: " << locale;\n'
+                "    base::i18n::SetDefaultIcuLocale(base::i18n::DefaultIcuLocaleSetterKey(),\n"
+                "                                    *lang_tag);\n"
                 "  }\n"
                 "\n"
                 "  // When we start the renderer on ChromeOS if the system has core scheduling\n"
@@ -657,12 +662,21 @@ class PatchApplier:
                 '        command_line.GetSwitchValueASCII("stealth-navigator-languages");\n'
                 "    auto tokens = base::SplitString(\n"
                 '        languages, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);\n'
-                "    if (!tokens.empty())\n"
-                "      base::i18n::SetICUDefaultLocale(tokens.front());\n"
+                "    if (!tokens.empty()) {\n"
+                "      std::optional<base::i18n::LanguageTag> lang_tag =\n"
+                "          base::i18n::GetLanguageTagFromString(tokens.front());\n"
+                "      if (lang_tag.has_value())\n"
+                "        base::i18n::SetDefaultIcuLocale(\n"
+                "            base::i18n::DefaultIcuLocaleSetterKey(), *lang_tag);\n"
+                "    }\n"
                 "  } else if (command_line.HasSwitch(switches::kLang)) {\n"
                 "    const std::string locale =\n"
                 "        command_line.GetSwitchValueASCII(switches::kLang);\n"
-                "    base::i18n::SetICUDefaultLocale(locale);\n"
+                "    std::optional<base::i18n::LanguageTag> lang_tag =\n"
+                "        base::i18n::GetLanguageTagFromString(locale);\n"
+                "    if (lang_tag.has_value())\n"
+                "      base::i18n::SetDefaultIcuLocale(\n"
+                "          base::i18n::DefaultIcuLocaleSetterKey(), *lang_tag);\n"
                 "  }\n"
                 "\n"
                 "#if BUILDFLAG(IS_CHROMEOS)\n"
@@ -729,6 +743,78 @@ class PatchApplier:
             'std::string script =\n        "(function () {})();";',
             "remove CDC alias injection from chromedriver SetUpDevTools",
         )
+
+        self._patch_input_timing()
+
+    def _patch_input_timing(self) -> None:
+        # ------------------------------------------------------------------
+        # Patch 15 (opt-in): reproduce the reference binary's CDP input
+        # timestamp perturbation.
+        #
+        # Binary evidence (reference Chromium 146.0.7680.177 build, function
+        # content::protocol::(anonymous namespace)::GetEventTimeTicks at
+        # 0x5ff7cf0): when fingerprinting is active and the CDP client did not
+        # provide an explicit timestamp, the browser takes the live monotonic
+        # clock and ADDS a deterministic 0-2999 microsecond offset. The value
+        # is a pure function of the clock value: fold the high and low 32-bit
+        # halves with xor, advance the Numerical Recipes LCG once, and reduce
+        # modulo 3000. There is deliberately no millisecond quantization,
+        # aging-to-the-past, or monotonicity clamp. In particular events can
+        # carry timestamps slightly in the future and adjacent events can be
+        # non-monotonic, both of which are observable in the original binary.
+        # Exactness matters more than intuitive cleanup here.
+        # ------------------------------------------------------------------
+        print("Patch 15: reproduce reference CDP input timestamp perturbation with --stealth-input-timing")
+
+        self.add_include(
+            "content/browser/devtools/protocol/input_handler.cc",
+            '#include "base/command_line.h"',
+            after_patterns=[
+                '#include "base/check.h"',
+            ],
+        )
+        self.add_include(
+            "content/browser/devtools/protocol/input_handler.cc",
+            '#include "base/time/time_override.h"',
+            after_patterns=[
+                '#include "base/time/time_override.h"',
+                '#include "base/task/single_thread_task_runner.h"',
+            ],
+        )
+        self.patch(
+            "content/browser/devtools/protocol/input_handler.cc",
+            (
+                "  if (!timestamp.has_value()) {\n"
+                "    return base::TimeTicks::Now();\n"
+                "  }"
+            ),
+            (
+                "  if (!timestamp.has_value()) {\n"
+                "    static const bool stealth_input_timing =\n"
+                "        base::CommandLine::ForCurrentProcess()->HasSwitch(\n"
+                '            "stealth-input-timing");\n'
+                "    const base::LiveTicks live_now =\n"
+                "        base::subtle::LiveTicksNowIgnoringOverride();\n"
+                "    const int64_t now_us = live_now.since_origin().InMicroseconds();\n"
+                "    if (!stealth_input_timing) {\n"
+                "      return base::TimeTicks() + base::Microseconds(now_us);\n"
+                "    }\n"
+                "    // Exact reference timing perturbation, recovered from\n"
+                "    // GetEventTimeTicks: fold the timestamp halves, advance\n"
+                "    // this LCG once, then add a positive sub-3ms offset. Do\n"
+                "    // not quantize or clamp; the original intentionally\n"
+                "    // permits future and non-monotonic adjacent timestamps.\n"
+                "    const uint64_t ticks = static_cast<uint64_t>(now_us);\n"
+                "    uint32_t x = static_cast<uint32_t>(ticks) ^\n"
+                "                 static_cast<uint32_t>(ticks >> 32);\n"
+                "    x = x * 1664525u + 1013904223u;\n"
+                "    return base::TimeTicks() +\n"
+                "        base::Microseconds(now_us + static_cast<int64_t>(x % 3000u));\n"
+                "  }"
+            ),
+            "reproduce reference CDP input timestamp perturbation with --stealth-input-timing",
+        )
+
 
     def get_patched_files(self) -> list[str]:
         """Return the deduplicated list of files that are touched by patches."""
