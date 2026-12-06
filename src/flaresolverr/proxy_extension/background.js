@@ -43,22 +43,29 @@ function applyWebRtcProtection(proxyConfig, done) {
  * @param {Object} proxyConfig - The proxy configuration object.
  */
 function applyProxyConfig(proxyConfig, callback) {
-    chrome.proxy.settings.set(
-        { value: proxyConfig, scope: "regular" },
-        function() {
-            if (chrome.runtime.lastError) {
-                callback({ success: false, error: chrome.runtime.lastError.message });
-                return;
-            }
-            applyWebRtcProtection(proxyConfig, function(protectionResult) {
-                if (!protectionResult.success) {
-                    callback({ success: false, error: "proxy applied but WebRTC protection failed: " + protectionResult.error });
+    // Protection is pinned BEFORE the proxy is applied. With the reverse
+    // order the direct->proxied transition passes through the exact leak
+    // state (proxied HTTP + live UDP bypass) until the policy write lands,
+    // and a policy failure would leave the new proxy active but unprotected
+    // while the caller aborts - driver/session state desync. Protection-first
+    // means no intermediate state ever matches the leak configuration: the
+    // worst window is dead UDP without a proxy yet, which is harmless.
+    applyWebRtcProtection(proxyConfig, function(protectionResult) {
+        if (!protectionResult.success) {
+            callback({ success: false, error: "WebRTC protection failed: " + protectionResult.error });
+            return;
+        }
+        chrome.proxy.settings.set(
+            { value: proxyConfig, scope: "regular" },
+            function() {
+                if (chrome.runtime.lastError) {
+                    callback({ success: false, error: chrome.runtime.lastError.message });
                     return;
                 }
                 callback({ success: true });
-            });
-        }
-    );
+            }
+        );
+    });
 }
 
 /**

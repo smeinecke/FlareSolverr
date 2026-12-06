@@ -98,6 +98,13 @@ class TestWebRtcUdpProtection(unittest.TestCase):
     def setUp(self):
         if not _fixtures_available():
             self.skipTest("webrtc fixtures not running (docker compose -f docker-compose.webrtc-test.yml up -d)")
+        self._saved_protection_env = os.environ.get("STEALTH_WEBRTC_UDP_PROTECTION")
+
+    def tearDown(self):
+        if self._saved_protection_env is None:
+            os.environ.pop("STEALTH_WEBRTC_UDP_PROTECTION", None)
+        else:
+            os.environ["STEALTH_WEBRTC_UDP_PROTECTION"] = self._saved_protection_env
 
     def test_protected_proxied_session_leaks_nothing(self):
         os.environ.pop("STEALTH_WEBRTC_UDP_PROTECTION", None)
@@ -125,13 +132,10 @@ class TestWebRtcUdpProtection(unittest.TestCase):
         """Ablation control: same fixture, same binary, protection disabled -
         the bypass must return, proving causality of the protection."""
         os.environ["STEALTH_WEBRTC_UDP_PROTECTION"] = "0"
-        try:
-            bindings_before = len(_stun_bindings())
-            result = _gather_with_driver({"url": PROXY_URL})
-            time.sleep(1)
-            new_bindings = _stun_bindings()[bindings_before:]
-        finally:
-            os.environ.pop("STEALTH_WEBRTC_UDP_PROTECTION", None)
+        bindings_before = len(_stun_bindings())
+        result = _gather_with_driver({"url": PROXY_URL})
+        time.sleep(1)
+        new_bindings = _stun_bindings()[bindings_before:]
 
         print(f"\n  candidates: {[c['type'] for c in (result['candidates'] or [])]}")
         print(f"  new stun bindings during arm: {len(new_bindings)}")

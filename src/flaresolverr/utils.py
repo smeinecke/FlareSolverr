@@ -510,7 +510,8 @@ def _build_stealth_extension_dir() -> tuple[str, str]:
         with open(bg_path, encoding="utf-8") as f:
             bg = f.read()
         flag_on = "var FLARESOLVERR_WEBRTC_PROTECTION = true;"
-        assert flag_on in bg, "protection flag line missing in proxy extension background.js"
+        if flag_on not in bg:
+            raise RuntimeError("protection flag line missing in proxy extension background.js - extension source changed?")
         with open(bg_path, "w", encoding="utf-8") as f:
             f.write(bg.replace(flag_on, "var FLARESOLVERR_WEBRTC_PROTECTION = false;"))
 
