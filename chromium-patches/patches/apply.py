@@ -33,6 +33,7 @@ PATCH_IDS = [
     "chromedriver-cdc-removal",  # Patch 12: remove window.cdc_* injection
     "input-timing",  # Patch 15: CDP input timestamp perturbation (opt-in)
     "input-fidelity",  # Patch 16: input fidelity fixes (opt-in)
+    "storage-quota",  # Patch 17: storage quota normalization (opt-in)
 ]
 
 
@@ -747,6 +748,7 @@ class PatchApplier:
 
         self._patch_input_timing()
         self._patch_input_fidelity()
+        self._patch_storage_quota()
 
     def _patch_input_timing(self) -> None:
         # ------------------------------------------------------------------
@@ -966,6 +968,92 @@ class PatchApplier:
                 "  }"
             ),
             "mask kFromDebugger in PointerEventFactory::Create with --stealth-input-fidelity",
+        )
+
+
+
+    def _patch_storage_quota(self) -> None:
+        # ------------------------------------------------------------------
+        # Patch 17 (opt-in): storage quota normalization, reproducing the
+        # reference binary's quota surface, gated on --stealth-storage-quota.
+        #
+        # Binary evidence (reference proprietary Chromium build, function
+        # blink::(anonymous namespace)::NormalizeQuotaForFingerprint): when
+        # active, navigator.storage.estimate() quota is overridden instead of
+        # the real disk-derived value - container/VM environments otherwise
+        # expose unusual small or huge quotas that leak the environment.
+        # The reference derives a per-seed deterministic value in the
+        # 400-600MiB range; this implementation covers the explicit-override
+        # behavior exactly and uses a fixed in-range default when the switch
+        # is bare. Per-seed variance is deferred to the coherent-seed
+        # architecture work - documented deviation.
+        # Legacy quota callbacks and the IndexedDB backing-store estimate are
+        # not covered (v1 covers the primary navigator.storage.estimate()
+        # surface only).
+        # ------------------------------------------------------------------
+        print("Patch 17: storage quota normalization with --stealth-storage-quota")
+
+        # Forward the switch to renderer processes (the estimate is
+        # resolved in the renderer).
+        self.patch(
+            "content/browser/renderer_host/render_process_host_impl.cc",
+            (
+                '      "stealth-input-fidelity",\n'
+                "\n"
+                "      switches::kWebRtcMaxCaptureFramerate,"
+            ),
+            (
+                '      "stealth-input-fidelity",\n'
+                '      "stealth-storage-quota",\n'
+                "\n"
+                "      switches::kWebRtcMaxCaptureFramerate,"
+            ),
+            "forward stealth-storage-quota to renderer process command line",
+        )
+
+        self.add_include(
+            "third_party/blink/renderer/modules/quota/storage_manager.cc",
+            '#include "base/command_line.h"',
+            after_patterns=[
+                '#include "base/command_line.h"',
+                '#include "third_party/blink/public/mojom/quota/quota_types.mojom-blink.h"',
+            ],
+        )
+        self.add_include(
+            "third_party/blink/renderer/modules/quota/storage_manager.cc",
+            '#include "base/strings/string_number_conversions.h"',
+            after_patterns=[
+                '#include "base/strings/string_number_conversions.h"',
+                '#include "base/command_line.h"',
+            ],
+        )
+        self.patch(
+            "third_party/blink/renderer/modules/quota/storage_manager.cc",
+            "  estimate->setQuota(quota_in_bytes);",
+            (
+                "  int64_t effective_quota = quota_in_bytes;\n"
+                "  {\n"
+                "    static const base::CommandLine* stealth_cmdline =\n"
+                "        base::CommandLine::ForCurrentProcess();\n"
+                "    if (stealth_cmdline->HasSwitch(\"stealth-storage-quota\")) {\n"
+                "      // Reference quota normalization: explicit value is in\n"
+                "      // MiB and exact; the bare switch uses a fixed\n"
+                "      // deterministic default inside the reference's\n"
+                "      // 400-600MiB range (per-seed variance deferred).\n"
+                "      int64_t quota_mb = 0;\n"
+                "      if (!base::StringToInt64(\n"
+                "              stealth_cmdline->GetSwitchValueASCII(\n"
+                "                  \"stealth-storage-quota\"),\n"
+                "              &quota_mb) ||\n"
+                "          quota_mb <= 0) {\n"
+                "        quota_mb = 503;\n"
+                "      }\n"
+                "      effective_quota = quota_mb << 20;\n"
+                "    }\n"
+                "  }\n"
+                "  estimate->setQuota(effective_quota);"
+            ),
+            "normalize storage estimate quota with --stealth-storage-quota",
         )
 
 

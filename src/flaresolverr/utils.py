@@ -576,6 +576,16 @@ def _custom_chromium_launch_args(effective_stealth_mode: str) -> list[str]:
         # manifest with the same omit-flags ablation path.
         if os.environ.get("STEALTH_INPUT_FIDELITY", "").lower() in ("1", "true") and _custom_chromium_has_patch("input-fidelity"):
             stealth_switches.append("--stealth-input-fidelity")
+        # Patch 17 is opt-in experimental like the input patches. The value
+        # is parameterized: a positive integer is passed through as MiB,
+        # "1"/"true" passes the bare switch so the binary applies its
+        # deterministic in-range default.
+        quota_env = os.environ.get("STEALTH_STORAGE_QUOTA", "").strip()
+        if quota_env and _custom_chromium_has_patch("storage-quota"):
+            if quota_env.lower() in ("1", "true"):
+                stealth_switches.append("--stealth-storage-quota")
+            elif quota_env.isdigit() and int(quota_env) > 0:
+                stealth_switches.append(f"--stealth-storage-quota={int(quota_env)}")
         for switch in stealth_switches:
             name = switch.lstrip("-").split("=", 1)[0]
             if name not in omit_flags:
