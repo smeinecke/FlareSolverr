@@ -29,7 +29,10 @@ on:
       - master
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Release refreshes (weekly schedule or refresh_latest_release dispatch) get
+  # their own group so unstable master builds cannot cancel the one-shot
+  # refresh - nothing would re-dispatch it.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ (github.event_name == 'schedule' || inputs.refresh_latest_release) && '-release' || '' }}
   cancel-in-progress: true
 
 jobs:

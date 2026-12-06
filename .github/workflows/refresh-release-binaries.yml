@@ -35,6 +35,12 @@ jobs:
           else
             release_tag=$(gh release view --repo "${{ github.repository }}" --json tagName --jq .tagName)
           fi
+          # Fail fast when the release does not exist: the publish step would
+          # otherwise create a brand-new release as a side effect.
+          if ! gh release view "$release_tag" --repo "${{ github.repository }}" --json tagName >/dev/null 2>&1; then
+            echo "Release '$release_tag' does not exist in ${{ github.repository }}; refusing to refresh it"
+            exit 1
+          fi
           echo "tag=$release_tag" >> "$GITHUB_OUTPUT"
           echo "Refreshing binaries for release $release_tag"
 
