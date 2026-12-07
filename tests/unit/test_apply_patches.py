@@ -929,6 +929,7 @@ GID_SNIPPET = textwrap.dedent(
       ImageData* image_data = nullptr;
       if (snapshot) {
         if (!snapshot_rect.Intersects(image_data_rect)) {
+          CHECK(validate_and_create_params.zero_initialize);
           return image_data;
         }
       }
@@ -1197,8 +1198,13 @@ def test_fingerprint_noise_forwards_switch(fpn_tree):
 def test_fingerprint_noise_getimage_data(fpn_tree):
     assert _run_fpn().errors == 0
     content = (fpn_tree / FPN_GID_REL).read_text()
-    assert "stealth_noise::NoisePixels(" in content
+    # tail path plus the out-of-bounds early return path
+    assert content.count("stealth_noise::NoisePixels(") == 2
     assert "bytesPerPixel() == 4" in content
+    # early path: noise inserted before the early return
+    assert content.index("stealth_noise::NoisePixels(") < content.index(
+        "return image_data;"
+    )
     assert '#include "third_party/blink/renderer/platform/stealth_noise.h"' in content
 
 

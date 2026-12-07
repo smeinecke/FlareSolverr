@@ -1939,6 +1939,34 @@ class PatchApplier:
             "getImageData seeded noise",
         )
 
+        # The fully-out-of-bounds early return also yields a (zero-initialized)
+        # fresh buffer. Noise must apply there too: an out-of-bounds region is
+        # transparent black, indistinguishable in content from an in-bounds
+        # transparent region - but only if the noise treatment matches.
+        self.patch(
+            gid_target,
+            (
+                "      CHECK(validate_and_create_params.zero_initialize);\n"
+                "      return image_data;\n"
+            ),
+            (
+                "      CHECK(validate_and_create_params.zero_initialize);\n"
+                "      // Stealth: deterministic seeded readback noise (Patch 21).\n"
+                "      // Same treatment as the tail path - transparent black is\n"
+                "      // transparent black whether in or out of bounds.\n"
+                "      {\n"
+                "        SkPixmap noise_pixmap = image_data->GetSkPixmap();\n"
+                "        if (noise_pixmap.info().bytesPerPixel() == 4) {\n"
+                "          stealth_noise::NoisePixels(\n"
+                "              static_cast<uint8_t*>(noise_pixmap.writable_addr()),\n"
+                "              sw, sh, noise_pixmap.rowBytes());\n"
+                "        }\n"
+                "      }\n"
+                "      return image_data;\n"
+            ),
+            "getImageData out-of-bounds early return seeded noise",
+        )
+
         # --- Canvas toDataURL (ImageDataBuffer) ------------------------------
         # Verified upstream shape: the constructor either copies into private
         # SkData (conversion/texture/lazy) or zero-copy peeks into the image.
