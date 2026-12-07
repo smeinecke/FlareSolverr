@@ -1167,6 +1167,7 @@ class TestScreenSizeOverride:
 
     def _driver(self, screen_w, screen_h):
         from unittest.mock import MagicMock
+
         driver = MagicMock()
         driver.execute_script.side_effect = lambda script: {
             "return screen.width": screen_w,
@@ -1188,6 +1189,7 @@ class TestScreenSizeOverride:
         assert driver.execute_cdp_cmd.called
         args = driver.execute_cdp_cmd.call_args[0][1]
         from flaresolverr.stealth_profile import BROWSER_UI_HEIGHT_PX, DEFAULT_PROFILE
+
         assert args["height"] == DEFAULT_PROFILE.avail_height - BROWSER_UI_HEIGHT_PX
         assert args["width"] == DEFAULT_PROFILE.width
         assert args["screenWidth"] == DEFAULT_PROFILE.width
@@ -1204,6 +1206,7 @@ class TestScreenSizeOverride:
         assert driver.execute_cdp_cmd.called
         args = driver.execute_cdp_cmd.call_args[0][1]
         from flaresolverr.stealth_profile import DEFAULT_PROFILE
+
         assert args["height"] == DEFAULT_PROFILE.avail_height
 
     def test_unpatched_nondefault_screen_untouched(self, monkeypatch):
@@ -1214,16 +1217,20 @@ class TestScreenSizeOverride:
     def test_switch_passing_manifest_gated(self, monkeypatch):
         """Patch 20 switches are passed only when the manifest advertises them."""
         from flaresolverr.stealth_profile import resolve_stealth_profile
+
         profile, seed = resolve_stealth_profile(10008)
         captured = []
 
         class FakeOptions:
             def __init__(self):
                 self.arguments = []
+
             def set_capability(self, *a, **k):
                 pass
+
             def add_argument(self, arg):
                 self.arguments.append(arg)
+
             def add_experimental_option(self, *a, **k):
                 pass
 
