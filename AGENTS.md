@@ -4,6 +4,10 @@
 
 FlareSolverr is a proxy server that uses Chromium (custom-patched or stock via `undetected_chromedriver`) to bypass Cloudflare / DDoS-GUARD challenges. The main source lives in `src/flaresolverr/`.
 
+## Git
+
+- Never pass `-c user.name`/`user.email` to git commands: the repo config carries the correct identity and plain `git commit` picks it up.
+
 ## Verification
 
 Run the test suite before finishing work:
