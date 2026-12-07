@@ -36,6 +36,7 @@ PATCH_IDS = [
     "storage-quota",  # Patch 17: storage quota normalization (opt-in)
     "screen-avail",  # Patch 18: screen.availWidth/availHeight work-area override
     "net-timing",  # Patch 19: resource-timing DNS synthesis (opt-in)
+    "screen-geometry",  # Patch 20: screen geometry coherence (issue #200)
 ]
 
 
@@ -1515,6 +1516,255 @@ class PatchApplier:
             print(f)
 
 
+    def _patch_screen_geometry(self) -> None:
+        # ------------------------------------------------------------------
+        # Patch 20: screen geometry coherence (issue #200).
+        #
+        # Audit evidence (issue #200 audit comment): the CDP device-metrics
+        # override is per-target, so popup windows expose the fictional
+        # headless 800x600 screen while the process-global Patch-18 avail
+        # switches keep reporting the profile work area - avail larger than
+        # screen, impossible geometry. screenX/screenY report the constant
+        # headless inset (10,10) instead of the maximized work-area origin,
+        # and availTop/availLeft ignore the panel reservation entirely.
+        # Only native renderer-side overrides cover every target uniformly.
+        #
+        # Switches (python derives all values from the coherent profile):
+        #   --stealth-screen-size=<w>,<h>      physical screen dimensions
+        #   --stealth-screen-avail-pos=<x>,<y> work-area origin
+        # screenX/screenY report the work-area origin only when the window
+        # actually spans the screen width (maximized-shaped); smaller windows
+        # (popups) keep their honest positions.
+        # ------------------------------------------------------------------
+        print("Patch 20: screen geometry coherence with --stealth-screen-size/--stealth-screen-avail-pos")
+
+        # Forward the switches to renderer processes. The anchor matches the
+        # forwarding list after Patch 18 added its entries.
+        self.patch(
+            "content/browser/renderer_host/render_process_host_impl.cc",
+            ('      "stealth-input-fidelity",\n      "stealth-storage-quota",\n'
+             '      "stealth-profile-seed",\n      "stealth-screen-avail-size",\n'
+             '      "stealth-device-memory",\n\n      switches::kWebRtcMaxCaptureFramerate,'),
+            (
+                '      "stealth-input-fidelity",\n'
+                '      "stealth-storage-quota",\n'
+                '      "stealth-profile-seed",\n'
+                '      "stealth-screen-avail-size",\n'
+                '      "stealth-device-memory",\n'
+                '      "stealth-screen-size",\n'
+                '      "stealth-screen-avail-pos",\n'
+                "\n"
+                "      switches::kWebRtcMaxCaptureFramerate,"
+            ),
+            "forward stealth-screen-size and stealth-screen-avail-pos to renderer process command line",
+        )
+
+        # --- Screen::width/height (physical dimensions) --------------------
+        # Verified upstream shape (chromium 159.0.8154.59 screen.cc):
+        #   int Screen::width() const {
+        #     if (!DomWindow())
+        #       return 0;
+        #     return GetRect(/*available=*/false).width();
+        #   }
+        width_parse = (
+            "  static const int stealth_screen_width = []() -> int {\n"
+            "    const std::string value =\n"
+            "        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
+            '            "stealth-screen-size");\n'
+            "    const size_t comma = value.find(',');\n"
+            "    int width = 0;\n"
+            "    if (comma != std::string::npos)\n"
+            "      base::StringToInt(value.substr(0, comma), &width);\n"
+            "    return width;\n"
+            "  }();\n"
+        )
+        height_parse = width_parse.replace("stealth_screen_width", "stealth_screen_height").replace(
+            "int width = 0;", "int height = 0;").replace(
+            "base::StringToInt(value.substr(0, comma), &width);", "base::StringToInt(value.substr(comma + 1), &height);").replace(
+            "return width;", "return height;")
+
+        self.patch(
+            "third_party/blink/renderer/core/frame/screen.cc",
+            ("int Screen::width() const {\n  if (!DomWindow())\n    return 0;\n"
+             "  return GetRect(/*available=*/false).width();\n}"),
+            (
+                "int Screen::width() const {\n"
+                "  if (!DomWindow())\n"
+                "    return 0;\n"
+                + width_parse +
+                "  if (stealth_screen_width > 0)\n"
+                "    return stealth_screen_width;\n"
+                "  return GetRect(/*available=*/false).width();\n"
+                "}"
+            ),
+            "override screen.width with --stealth-screen-size width",
+        )
+        self.patch(
+            "third_party/blink/renderer/core/frame/screen.cc",
+            ("int Screen::height() const {\n  if (!DomWindow())\n    return 0;\n"
+             "  return GetRect(/*available=*/false).height();\n}"),
+            (
+                "int Screen::height() const {\n"
+                "  if (!DomWindow())\n"
+                "    return 0;\n"
+                + height_parse +
+                "  if (stealth_screen_height > 0)\n"
+                "    return stealth_screen_height;\n"
+                "  return GetRect(/*available=*/false).height();\n"
+                "}"
+            ),
+            "override screen.height with --stealth-screen-size height",
+        )
+
+        # --- Screen::availLeft/availTop (work-area origin) ------------------
+        # Verified upstream shape (chromium 159.0.8154.59 screen.cc).
+        pos_x_parse = (
+            "  static const int stealth_avail_pos_x = []() -> int {\n"
+            "    const std::string value =\n"
+            "        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
+            '            "stealth-screen-avail-pos");\n'
+            "    const size_t comma = value.find(',');\n"
+            "    int pos_x = -1;\n"
+            "    if (comma != std::string::npos)\n"
+            "      base::StringToInt(value.substr(0, comma), &pos_x);\n"
+            "    return pos_x;\n"
+            "  }();\n"
+        )
+        pos_y_parse = pos_x_parse.replace("stealth_avail_pos_x", "stealth_avail_pos_y").replace(
+            "int pos_x = -1;", "int pos_y = -1;").replace(
+            "base::StringToInt(value.substr(0, comma), &pos_x);", "base::StringToInt(value.substr(comma + 1), &pos_y);").replace(
+            "return pos_x;", "return pos_y;")
+
+        self.patch(
+            "third_party/blink/renderer/core/frame/screen.cc",
+            ("int Screen::availLeft() const {\n  if (!DomWindow())\n    return 0;\n"
+             "  return GetRect(/*available=*/true).x();\n}"),
+            (
+                "int Screen::availLeft() const {\n"
+                "  if (!DomWindow())\n"
+                "    return 0;\n"
+                + pos_x_parse +
+                "  if (stealth_avail_pos_x >= 0)\n"
+                "    return stealth_avail_pos_x;\n"
+                "  return GetRect(/*available=*/true).x();\n"
+                "}"
+            ),
+            "override screen.availLeft with --stealth-screen-avail-pos x",
+        )
+        self.patch(
+            "third_party/blink/renderer/core/frame/screen.cc",
+            ("int Screen::availTop() const {\n  if (!DomWindow())\n    return 0;\n"
+             "  return GetRect(/*available=*/true).y();\n}"),
+            (
+                "int Screen::availTop() const {\n"
+                "  if (!DomWindow())\n"
+                "    return 0;\n"
+                + pos_y_parse +
+                "  if (stealth_avail_pos_y >= 0)\n"
+                "    return stealth_avail_pos_y;\n"
+                "  return GetRect(/*available=*/true).y();\n"
+                "}"
+            ),
+            "override screen.availTop with --stealth-screen-avail-pos y",
+        )
+
+        # --- LocalDOMWindow::screenX/screenY (maximized-scoped position) ----
+        # Verified upstream shape (chromium 159.0.8154.59 local_dom_window.cc).
+        # The override applies only when the window spans the screen width -
+        # a maximized-shaped window sits at the work-area origin, smaller
+        # windows (popups) keep honest positions.
+        for func, posvar, poscomp in (("screenX", "stealth_avail_pos_x", "0"), ("screenY", "stealth_avail_pos_y", "1")):
+            substr_expr = "value.substr(0, comma)" if poscomp == "0" else "value.substr(comma + 1)"
+            inject = (
+                f"  static const int {posvar} = []() -> int {{\n"
+                "    const std::string value =\n"
+                "        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
+                '            "stealth-screen-avail-pos");\n'
+                "    const size_t comma = value.find(',');\n"
+                "    int pos = -1;\n"
+                "    if (comma != std::string::npos)\n"
+                f"      base::StringToInt({substr_expr}, &pos);\n"
+                "    return pos;\n"
+                "  }();\n"
+                f"  if ({posvar} >= 0) {{\n"
+                "    static const int stealth_screen_width = []() -> int {\n"
+                "      const std::string value =\n"
+                "          base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
+                '              "stealth-screen-size");\n'
+                "      const size_t comma = value.find(',');\n"
+                "      int width = 0;\n"
+                "      if (comma != std::string::npos)\n"
+                "        base::StringToInt(value.substr(0, comma), &width);\n"
+                "      return width;\n"
+                "    }();\n"
+                "    if (stealth_screen_width > 0 &&\n"
+                "        chrome_client.RootWindowRect(*frame).width() >= stealth_screen_width)\n"
+                f"      return {posvar};\n"
+                "  }\n"
+            )
+            needle = (
+                f"int LocalDOMWindow::{func}() const {{\n  LocalFrame* frame = GetFrame();\n"
+                "  if (!frame) {\n    return 0;\n  }\n\n  Page* page = frame->GetPage();\n"
+                "  if (!page) {\n    return 0;\n  }\n\n"
+                "  ChromeClient& chrome_client = page->GetChromeClient();\n"
+            )
+            self.patch(
+                "third_party/blink/renderer/core/frame/local_dom_window.cc",
+                needle,
+                needle + inject,
+                f"override {func} with work-area origin for maximized-shaped windows",
+            )
+
+        # --- MediaValues::CalculateDeviceWidth/Height -----------------------
+        # Verified upstream shape (chromium 159.0.8154.59 media_values.cc):
+        # the override replaces the base value before the physical-pixels
+        # quirk scaling, so device-scale-factor behavior is unchanged.
+        for func, dim in (("CalculateDeviceWidth", "width"), ("CalculateDeviceHeight", "height")):
+            substr_expr = "value.substr(0, comma)" if dim == "width" else "value.substr(comma + 1)"
+            self.patch(
+                "third_party/blink/renderer/core/css/media_values.cc",
+                f"  int device_{dim} = screen_info.rect.{dim}();",
+                (
+                    f"  int device_{dim} = screen_info.rect.{dim}();\n"
+                    f"  static const int stealth_screen_{dim} = []() -> int {{\n"
+                    "    const std::string value =\n"
+                    "        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
+                    '            "stealth-screen-size");\n'
+                    "    const size_t comma = value.find(',');\n"
+                    f"    int {dim} = 0;\n"
+                    "    if (comma != std::string::npos)\n"
+                    f"      base::StringToInt({substr_expr}, &{dim});\n"
+                    f"    return {dim};\n"
+                    "  }();\n"
+                    f"  if (stealth_screen_{dim} > 0)\n"
+                    f"    device_{dim} = stealth_screen_{dim};"
+                ),
+                f"override media-query device-{dim} with --stealth-screen-size {dim}",
+            )
+
+        for cc in (
+            "third_party/blink/renderer/core/frame/screen.cc",
+            "third_party/blink/renderer/core/frame/local_dom_window.cc",
+            "third_party/blink/renderer/core/css/media_values.cc",
+        ):
+            self.add_include(
+                cc,
+                '#include "base/command_line.h"',
+                after_patterns=[
+                    '#include "base/command_line.h"',
+                    '#include "base/check.h"',
+                    '#include "base/feature_list.h"',
+                ],
+            )
+            self.add_include(
+                cc,
+                '#include "base/strings/string_number_conversions.h"',
+                after_patterns=[
+                    '#include "base/strings/string_number_conversions.h"',
+                    '#include "base/command_line.h"',
+                ],
+            )
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Apply Chromium C++ patches")
     parser.add_argument("--dry-run", action="store_true", help="Show what would be patched without writing")
@@ -1558,3 +1808,4 @@ if __name__ == "__main__":
         print("No files modified (dry run).")
     else:
         print("\nAll patches applied successfully.")
+

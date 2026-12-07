@@ -1160,3 +1160,84 @@ def test_scroll_element_into_view_stable_returns_last_rect_on_timeout():
 
     assert elapsed < 1.0
     assert rect is not None
+
+
+class TestScreenSizeOverride:
+    """Issue #200: the viewport must reflect the real-browser maximized shape."""
+
+    def _driver(self, screen_w, screen_h):
+        from unittest.mock import MagicMock
+        driver = MagicMock()
+        driver.execute_script.side_effect = lambda script: {
+            "return screen.width": screen_w,
+            "return screen.height": screen_h,
+        }[script]
+        driver._flaresolverr_profile = None  # fall back to DEFAULT_PROFILE
+        return driver
+
+    def _run(self, driver, monkeypatch, custom=True, patch=True, headless=True):
+        monkeypatch.setattr(utils, "_is_custom_chromium", lambda: custom)
+        monkeypatch.setattr(utils, "_custom_chromium_has_patch", lambda pid: patch)
+        monkeypatch.setattr(utils, "get_config_headless", lambda: headless)
+        utils._apply_screen_size_override(driver)
+        return driver
+
+    def test_patched_headless_viewport_deducts_browser_ui(self, monkeypatch):
+        driver = self._driver(1920, 1080)
+        self._run(driver, monkeypatch, custom=True, patch=True, headless=True)
+        assert driver.execute_cdp_cmd.called
+        args = driver.execute_cdp_cmd.call_args[0][1]
+        from flaresolverr.stealth_profile import BROWSER_UI_HEIGHT_PX, DEFAULT_PROFILE
+        assert args["height"] == DEFAULT_PROFILE.avail_height - BROWSER_UI_HEIGHT_PX
+        assert args["width"] == DEFAULT_PROFILE.width
+        assert args["screenWidth"] == DEFAULT_PROFILE.width
+        assert args["screenHeight"] == DEFAULT_PROFILE.height
+
+    def test_patched_headed_is_never_overridden(self, monkeypatch):
+        driver = self._driver(1920, 1080)
+        self._run(driver, monkeypatch, custom=True, patch=True, headless=False)
+        assert not driver.execute_cdp_cmd.called
+
+    def test_legacy_800x600_keeps_full_avail_viewport(self, monkeypatch):
+        driver = self._driver(800, 600)
+        self._run(driver, monkeypatch, custom=True, patch=False, headless=True)
+        assert driver.execute_cdp_cmd.called
+        args = driver.execute_cdp_cmd.call_args[0][1]
+        from flaresolverr.stealth_profile import DEFAULT_PROFILE
+        assert args["height"] == DEFAULT_PROFILE.avail_height
+
+    def test_unpatched_nondefault_screen_untouched(self, monkeypatch):
+        driver = self._driver(1920, 1080)
+        self._run(driver, monkeypatch, custom=True, patch=False, headless=True)
+        assert not driver.execute_cdp_cmd.called
+
+    def test_switch_passing_manifest_gated(self, monkeypatch):
+        """Patch 20 switches are passed only when the manifest advertises them."""
+        from flaresolverr.stealth_profile import resolve_stealth_profile
+        profile, seed = resolve_stealth_profile(10008)
+        captured = []
+
+        class FakeOptions:
+            def __init__(self):
+                self.arguments = []
+            def set_capability(self, *a, **k):
+                pass
+            def add_argument(self, arg):
+                self.arguments.append(arg)
+            def add_experimental_option(self, *a, **k):
+                pass
+
+        monkeypatch.setattr(utils, "ChromeOptions", FakeOptions)
+        monkeypatch.setattr(utils, "_is_custom_chromium", lambda: True)
+        monkeypatch.setattr(utils, "_custom_chromium_has_patch", lambda pid: pid in ("screen-avail", "screen-geometry"))
+        opts = utils._build_chrome_options("standard", profile=profile, seed=seed)
+        joined = "\n".join(opts.arguments)
+        assert f"--stealth-screen-size={profile.width},{profile.height}" in joined
+        assert f"--stealth-screen-avail-pos=0,{profile.avail_top}" in joined
+
+        monkeypatch.setattr(utils, "_custom_chromium_has_patch", lambda pid: pid == "screen-avail")
+        opts2 = utils._build_chrome_options("standard", profile=profile, seed=seed)
+        joined2 = "\n".join(opts2.arguments)
+        assert "--stealth-screen-size" not in joined2
+        assert "--stealth-screen-avail-pos" not in joined2
+        assert "--stealth-screen-avail-size" in joined2

@@ -45,7 +45,12 @@ from selenium.webdriver.chrome.service import Service as ChromeService
 from selenium.webdriver.chrome.webdriver import WebDriver
 
 from flaresolverr import undetected_chromedriver as uc  # type: ignore[import-untyped]
-from flaresolverr.stealth_profile import DEFAULT_PROFILE, StealthProfile, resolve_stealth_profile
+from flaresolverr.stealth_profile import (
+    BROWSER_UI_HEIGHT_PX,
+    DEFAULT_PROFILE,
+    StealthProfile,
+    resolve_stealth_profile,
+)
 
 FLARESOLVERR_VERSION: str | None = None
 PLATFORM_VERSION: str | None = None
@@ -638,6 +643,13 @@ def _custom_chromium_launch_args(
         if profile is not None and _custom_chromium_has_patch("screen-avail"):
             stealth_switches.append(f"--stealth-screen-avail-size={profile.avail_width},{profile.avail_height}")
             stealth_switches.append(f"--stealth-device-memory={profile.ram_gb}")
+        # Patch 20: physical screen dimensions and work-area origin. Only
+        # native overrides cover every target uniformly - the per-target CDP
+        # override leaves popups exposing the fictional headless 800x600
+        # screen against the process-global avail values (issue #200 audit).
+        if profile is not None and _custom_chromium_has_patch("screen-geometry"):
+            stealth_switches.append(f"--stealth-screen-size={profile.width},{profile.height}")
+            stealth_switches.append(f"--stealth-screen-avail-pos=0,{profile.avail_top}")
         # Patch 19 is opt-in experimental like the input patches: per-host
         # deterministic DNS timing synthesis for entries whose connection
         # carried no DNS phase (the proxied shape).
@@ -971,36 +983,53 @@ def _maybe_normalize_user_agent(driver: WebDriver, effective_stealth_mode: str) 
 
 
 def _apply_screen_size_override(driver: WebDriver) -> None:
-    """Override screen dimensions via CDP to avoid headless 800x600 default.
+    """Size the layout viewport (and for unpatched builds the screen) via CDP.
 
-    Viewport dimensions describe the work-area-fitting window while
-    screenWidth/screenHeight carry the profile's full physical screen, so
-    screen.* and the viewport agree the way a maximized real browser on a
-    paneled desktop does.
+    The viewport must match what a real maximized browser renders: the work
+    area minus the browser UI (tab strip + toolbar). The issue #200 audit
+    measured that deduction at exactly 87px on stock Chrome (both maximized
+    and ordinary windows), while the pipeline previously forced innerHeight
+    == availHeight - a shape no real browser exposes. The correction is only
+    coherent on binaries carrying the screen-geometry patch (outer/screen/
+    position correct natively); older binaries keep the legacy behavior.
     """
     profile = getattr(driver, "_flaresolverr_profile", None) or DEFAULT_PROFILE
     try:
         sw = driver.execute_script("return screen.width")
         sh = driver.execute_script("return screen.height")
-        if sw == 800 and sh == 600:
-            driver.execute_cdp_cmd(
-                "Emulation.setDeviceMetricsOverride",
-                {
-                    "width": profile.width,
-                    "height": profile.avail_height,
-                    "deviceScaleFactor": 1,
-                    "mobile": False,
-                    "screenWidth": profile.width,
-                    "screenHeight": profile.height,
-                },
-            )
-            logger.info(
-                "Applied screen size override: %dx%d (screen %dx%d, was 800x600 headless default).",
-                profile.width,
-                profile.avail_height,
-                profile.width,
-                profile.height,
-            )
+        native_geometry = _is_custom_chromium() and _custom_chromium_has_patch("screen-geometry")
+        # Legacy detection: unpatched headless reports the fictional 800x600
+        # screen. Patch-20 builds report the physical screen instead, so the
+        # headless case is detected from configuration there. Headed mode is
+        # never overridden - the real window manager owns the geometry.
+        if native_geometry:
+            if not get_config_headless():
+                return
+            viewport_height = profile.avail_height - BROWSER_UI_HEIGHT_PX
+        elif sw == 800 and sh == 600:
+            viewport_height = profile.avail_height
+        else:
+            return
+        driver.execute_cdp_cmd(
+            "Emulation.setDeviceMetricsOverride",
+            {
+                "width": profile.width,
+                "height": viewport_height,
+                "deviceScaleFactor": 1,
+                "mobile": False,
+                "screenWidth": profile.width,
+                "screenHeight": profile.height,
+            },
+        )
+        logger.info(
+            "Applied screen size override: viewport %dx%d (screen %dx%d, was %dx%d).",
+            profile.width,
+            viewport_height,
+            profile.width,
+            profile.height,
+            sw,
+            sh,
+        )
     except Exception as e:  # noqa: BLE001
         logger.debug("Screen size override skipped: %s", e)
 
