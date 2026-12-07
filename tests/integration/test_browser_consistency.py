@@ -121,7 +121,7 @@ class TestBrowserConsistency(unittest.TestCase):
         driver = utils.get_webdriver()
         try:
             result = diagnostics.collect_browser_consistency(driver)
-            win = result["main"]
+            win = result["main"]["window"]
             screen = win["screen"]
 
             profile = getattr(driver, "_flaresolverr_profile", None)

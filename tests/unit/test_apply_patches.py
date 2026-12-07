@@ -757,7 +757,8 @@ MV_SNIPPET = textwrap.dedent(
     """
 )
 
-# Forwarding-list state after Patch 18 added its entries.
+# Forwarding-list state after Patch 18 and Patch 19 added their entries
+# (run order: screen-avail, then net-timing).
 RPH_SNIPPET_20 = (
     "      // Forward custom stealth switches to renderer processes.\n"
     '      "stealth-native-ua",\n'
@@ -767,6 +768,7 @@ RPH_SNIPPET_20 = (
     '      "stealth-profile-seed",\n'
     '      "stealth-screen-avail-size",\n'
     '      "stealth-device-memory",\n'
+    '      "stealth-net-timing",\n'
     "\n"
     "      switches::kWebRtcMaxCaptureFramerate,\n"
 )
@@ -811,7 +813,7 @@ def test_screen_geometry_forwards_switches(geom_tree):
     out = (geom_tree / RPH_REL).read_text()
     assert '"stealth-screen-size",' in out
     assert '"stealth-screen-avail-pos",' in out
-    assert out.index('"stealth-device-memory",') < out.index('"stealth-screen-size",')
+    assert out.index('"stealth-net-timing",') < out.index('"stealth-screen-size",')
 
 
 def test_screen_geometry_width_height_override(geom_tree):
@@ -864,3 +866,19 @@ def test_screen_geometry_missing_anchor_errors(geom_tree):
 
 def test_screen_geometry_patch_id_registered():
     assert "screen-geometry" in apply_module._patch_ids()
+
+
+def test_every_patch_method_is_wired_into_run_patches():
+    """Regression guard: a patch method that is never invoked compiles into
+    nothing while the static manifest still claims it - exactly the wiring
+    bug that made the first screen-geometry build a silent no-op."""
+    import pathlib
+    import re
+
+    src = (pathlib.Path(apply_module.__file__)).read_text()
+    defined = set(re.findall(r"def (_patch_\w+)\(self", src))
+    m = re.search(r"def run_patches\(self\) -> None:\n(.*?)\n    def ", src, re.DOTALL)
+    assert m, "run_patches body not found"
+    called = set(re.findall(r"self\.(_patch_\w+)\(\)", m.group(1)))
+    unwired = defined - called
+    assert not unwired, f"patch methods never invoked by run_patches: {unwired}"

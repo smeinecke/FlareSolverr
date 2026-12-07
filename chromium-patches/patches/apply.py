@@ -752,6 +752,7 @@ class PatchApplier:
         self._patch_storage_quota()
         self._patch_screen_avail()
         self._patch_net_timing()
+        self._patch_screen_geometry()
 
     def _patch_input_timing(self) -> None:
         # ------------------------------------------------------------------
@@ -1542,17 +1543,21 @@ class PatchApplier:
 
         # Forward the switches to renderer processes. The anchor matches the
         # forwarding list after Patch 18 added its entries.
+        # The anchor encodes the list state after Patch 19 added
+        # stealth-net-timing (run order: screen-avail, net-timing, then this).
         self.patch(
             "content/browser/renderer_host/render_process_host_impl.cc",
             ('      "stealth-input-fidelity",\n      "stealth-storage-quota",\n'
              '      "stealth-profile-seed",\n      "stealth-screen-avail-size",\n'
-             '      "stealth-device-memory",\n\n      switches::kWebRtcMaxCaptureFramerate,'),
+             '      "stealth-device-memory",\n      "stealth-net-timing",\n\n'
+             '      switches::kWebRtcMaxCaptureFramerate,'),
             (
                 '      "stealth-input-fidelity",\n'
                 '      "stealth-storage-quota",\n'
                 '      "stealth-profile-seed",\n'
                 '      "stealth-screen-avail-size",\n'
                 '      "stealth-device-memory",\n'
+                '      "stealth-net-timing",\n'
                 '      "stealth-screen-size",\n'
                 '      "stealth-screen-avail-pos",\n'
                 "\n"
