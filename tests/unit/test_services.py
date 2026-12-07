@@ -711,10 +711,12 @@ class TestFCaptchaService:
     @patch("flaresolverr.services.fcaptcha.time.sleep")
     @patch("flaresolverr.utils._human_like_click")
     def test_resolve_clicks_and_stashes_token(self, mock_click, mock_sleep, svc):
-        driver = self._driver([
-            {"loading": True, "checked": False, "failed": False},
-            {"token": "tok-abc", "checked": True, "failed": False, "loading": False},
-        ])
+        driver = self._driver(
+            [
+                {"loading": True, "checked": False, "failed": False},
+                {"token": "tok-abc", "checked": True, "failed": False, "loading": False},
+            ]
+        )
         checkbox = self._checkbox()
         driver.find_elements.return_value = [checkbox]
 
@@ -774,7 +776,31 @@ class TestFCaptchaService:
         assert "secret-token" not in str(info)
 
 
+class _VirtualTime:
+    """Deterministic clock replacing the time module in timing-sensitive tests.
+
+    time() reads the virtual clock; sleep() advances it by exactly the
+    requested duration. Deadline-driven loops then execute the same number
+    of iterations on every machine. The real-time budgets these tests use
+    (fractions of a second) otherwise flake when a loaded CI runner stalls
+    the polling thread past a deadline mid-iteration.
+    """
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
 class TestPrivateCaptchaService:
+    @pytest.fixture(autouse=True)
+    def _virtual_clock(self, monkeypatch):
+        monkeypatch.setattr("flaresolverr.services.privatecaptcha.time", _VirtualTime())
+
     @pytest.fixture
     def svc(self):
         return PrivateCaptchaService()
@@ -824,9 +850,8 @@ class TestPrivateCaptchaService:
         driver.execute_script.side_effect = WebDriverException("aborted by navigation")
         assert svc.detect(driver) is False
 
-    @patch("flaresolverr.services.privatecaptcha.time.sleep")
     @patch("flaresolverr.utils._human_like_click")
-    def test_resolve_clicks_shadow_checkbox_and_stashes_token(self, mock_click, mock_sleep, svc):
+    def test_resolve_clicks_shadow_checkbox_and_stashes_token(self, mock_click, svc):
         driver = self._driver([{"token": "tok-pc", "widgetState": "verified"}])
         host, checkbox = self._host_with_checkbox()
         driver.find_elements.return_value = [host]
@@ -838,9 +863,8 @@ class TestPrivateCaptchaService:
         assert clicked._element is checkbox
         assert driver._flaresolverr_privatecaptcha_token == "tok-pc"
 
-    @patch("flaresolverr.services.privatecaptcha.time.sleep")
     @patch("flaresolverr.utils._human_like_click")
-    def test_resolve_uses_execute_when_no_shadow_checkbox(self, mock_click, mock_sleep, svc):
+    def test_resolve_uses_execute_when_no_shadow_checkbox(self, mock_click, svc):
         driver = self._driver([{"token": "tok-exec", "widgetState": "verified"}])
         driver.find_elements.return_value = []
 
@@ -851,9 +875,8 @@ class TestPrivateCaptchaService:
 
     @patch("flaresolverr.services.privatecaptcha.CLICK_TIMEOUT_SECONDS", 0.3)
     @patch("flaresolverr.services.privatecaptcha.SOLVE_TIMEOUT_SECONDS", 1.0)
-    @patch("flaresolverr.services.privatecaptcha.time.sleep")
     @patch("flaresolverr.utils._human_like_click")
-    def test_resolve_falls_back_to_execute_after_dead_click(self, mock_click, mock_sleep, svc):
+    def test_resolve_falls_back_to_execute_after_dead_click(self, mock_click, svc):
         # The click produces no token; only once execute() fires does the
         # widget verify - the fallback must deliver it within the total budget.
         driver = MagicMock()
@@ -880,18 +903,16 @@ class TestPrivateCaptchaService:
 
     @patch("flaresolverr.services.privatecaptcha.CLICK_TIMEOUT_SECONDS", 0.2)
     @patch("flaresolverr.services.privatecaptcha.SOLVE_TIMEOUT_SECONDS", 0.5)
-    @patch("flaresolverr.services.privatecaptcha.time.sleep")
     @patch("flaresolverr.utils._human_like_click")
-    def test_resolve_raises_after_timeout_without_token(self, mock_click, mock_sleep, svc):
+    def test_resolve_raises_after_timeout_without_token(self, mock_click, svc):
         driver = self._driver([{}])
         driver.find_elements.return_value = []
 
         with pytest.raises(RuntimeError, match="did not produce a solution"):
             svc.resolve(driver)
 
-    @patch("flaresolverr.services.privatecaptcha.time.sleep")
     @patch("flaresolverr.utils._human_like_click")
-    def test_resolve_bails_out_of_wait_on_widget_error(self, mock_click, mock_sleep, svc):
+    def test_resolve_bails_out_of_wait_on_widget_error(self, mock_click, svc):
         # A terminal widget error must end the click-phase wait immediately so
         # the execute() retry fires instead of burning the whole budget.
         driver = MagicMock()
@@ -977,18 +998,14 @@ class TestMultiCaptchaResolution:
     def test_multiple_captchas_are_solved_in_sequence(self, monkeypatch):
         # Interstitial first, then an embedded widget on the final page: both
         # must be resolved.
-        res, resolved = self._run_evil_logic(
-            monkeypatch, ["cloudflare", "fcaptcha", None]
-        )
+        res, resolved = self._run_evil_logic(monkeypatch, ["cloudflare", "fcaptcha", None])
         assert resolved == ["cloudflare", "fcaptcha"]
         assert res.message == "Challenge solved!"
 
     def test_repeated_detection_does_not_resolve_twice(self, monkeypatch):
         # A service that re-detects without ever clearing must terminate the
         # loop instead of re-resolving until the request timeout.
-        res, resolved = self._run_evil_logic(
-            monkeypatch, ["fcaptcha", "fcaptcha"]
-        )
+        res, resolved = self._run_evil_logic(monkeypatch, ["fcaptcha", "fcaptcha"])
         assert resolved == ["fcaptcha"]
 
     def test_no_detection_keeps_not_detected_message(self, monkeypatch):
