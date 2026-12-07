@@ -243,13 +243,98 @@ def _city_hash_len_17_to_32(data: bytes) -> int:
     )
 
 
+def _city_rotate_by_at_least_1(val: int, shift: int) -> int:
+    val &= _CITY_MASK
+    return ((val >> shift) | (val << (64 - shift))) & _CITY_MASK
+
+
+def _city_weak_hash_len_32_with_seeds_values(w: int, x: int, y: int, z: int, a: int, b: int) -> tuple[int, int]:
+    a = _city_u64(a + w)
+    b = _city_rotate(_city_u64(b + a + z), 21)
+    c = a
+    a = _city_u64(a + x)
+    a = _city_u64(a + y)
+    b = _city_u64(b + _city_rotate(a, 44))
+    return _city_u64(a + z), _city_u64(b + c)
+
+
+def _city_weak_hash_len_32_with_seeds(data: bytes, off: int, a: int, b: int) -> tuple[int, int]:
+    return _city_weak_hash_len_32_with_seeds_values(
+        _city_load64(data, off),
+        _city_load64(data, off + 8),
+        _city_load64(data, off + 16),
+        _city_load64(data, off + 24),
+        a,
+        b,
+    )
+
+
+def _city_hash_len_33_to_64(data: bytes) -> int:
+    length = len(data)
+    z = _city_load64(data, 24)
+    a = _city_u64(_city_load64(data, 0) + _city_u64(length + _city_load64(data, length - 16)) * _CITY_K0)
+    b = _city_rotate(_city_u64(a + z), 52)
+    c = _city_rotate(a, 37)
+    a = _city_u64(a + _city_load64(data, 8))
+    c = _city_u64(c + _city_rotate(a, 7))
+    a = _city_u64(a + _city_load64(data, 16))
+    vf = _city_u64(a + z)
+    vs = _city_u64(b + _city_rotate(a, 31) + c)
+    a = _city_u64(_city_load64(data, 16) + _city_load64(data, length - 32))
+    z = _city_u64(z + _city_load64(data, length - 8))
+    b = _city_rotate(_city_u64(a + z), 52)
+    c = _city_rotate(a, 37)
+    a = _city_u64(a + _city_load64(data, length - 24))
+    c = _city_u64(c + _city_rotate(a, 7))
+    a = _city_u64(a + _city_load64(data, length - 16))
+    wf = _city_u64(a + z)
+    ws = _city_u64(b + _city_rotate(a, 31) + c)
+    r = _city_shift_mix(_city_u64(_city_u64(vf + ws) * _CITY_K2 + _city_u64(wf + vs) * _CITY_K0))
+    return _city_u64(_city_shift_mix(_city_u64(_city_u64(r * _CITY_K0) + vs)) * _CITY_K2)
+
+
 def cityhash64_libcxx(data: bytes) -> int:
-    """libc++ CityHash64 for inputs up to 32 bytes (all seed+salt inputs)."""
-    if len(data) <= 16:
-        return _city_hash_len_0_to_16(data)
-    if len(data) <= 32:
+    """libc++ CityHash64 (``std::__murmur2_or_cityhash<uint64_t, 64>``).
+
+    Verbatim transcription of the LLVM libc++ implementation (ABI version 2,
+    which chromium selects via ``_LIBCPP_ABI_VERSION 2`` - this enables the
+    fixed len-4-to-8 path). Validated byte-exact against the reference binary
+    on the len 9-32 classes (quota/canvas/measureText/rects surfaces) and
+    against a standalone build of the verbatim libc++ source for all length
+    classes including 33-64 and 65+.
+    """
+    length = len(data)
+    if length <= 32:
+        if length <= 16:
+            return _city_hash_len_0_to_16(data)
         return _city_hash_len_17_to_32(data)
-    raise ValueError("inputs above 32 bytes are not part of the seed construction")
+    if length <= 64:
+        return _city_hash_len_33_to_64(data)
+
+    x = _city_load64(data, length - 40)
+    y = _city_u64(_city_load64(data, length - 16) + _city_load64(data, length - 56))
+    z = _city_hash_len_16(_city_u64(_city_load64(data, length - 48) + length), _city_load64(data, length - 24))
+    v = _city_weak_hash_len_32_with_seeds(data, length - 64, length, z)
+    w = _city_weak_hash_len_32_with_seeds(data, length - 32, _city_u64(y + _CITY_K1), x)
+    x = _city_u64(x * _CITY_K1 + _city_load64(data, 0))
+
+    remaining = (length - 1) & ~63
+    offset = 0
+    while remaining != 0:
+        x = _city_u64(_city_rotate(_city_u64(x + y + v[0] + _city_load64(data, offset + 8)), 37) * _CITY_K1)
+        y = _city_u64(_city_rotate(_city_u64(y + v[1] + _city_load64(data, offset + 48)), 42) * _CITY_K1)
+        x ^= w[1]
+        y = _city_u64(y + v[0] + _city_load64(data, offset + 40))
+        z = _city_u64(_city_rotate(_city_u64(z + w[0]), 33) * _CITY_K1)
+        v = _city_weak_hash_len_32_with_seeds(data, offset, _city_u64(v[1] * _CITY_K1), _city_u64(x + w[0]))
+        w = _city_weak_hash_len_32_with_seeds(data, offset + 32, _city_u64(z + w[1]), _city_u64(y + _city_load64(data, offset + 16)))
+        z, x = x, z
+        offset += 64
+        remaining -= 64
+    return _city_hash_len_16(
+        _city_u64(_city_hash_len_16(v[0], w[0]) + _city_shift_mix(y) * _CITY_K1 + z),
+        _city_u64(_city_hash_len_16(v[1], w[1]) + x),
+    )
 
 
 def seed_derived_quota_bytes(seed: int) -> int:

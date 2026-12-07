@@ -216,9 +216,72 @@ class TestCityHash64Reference:
             b = cityhash64_libcxx(str(seed).encode() + b"storagequota")
             assert a == b
 
-    def test_city64_rejects_long_inputs(self):
-        with pytest.raises(ValueError):
-            cityhash64_libcxx(b"x" * 33)
+    # Oracle vectors generated from a standalone build of the verbatim
+    # libc++ source (llvm-project libcxx release/21.x, ABI version 2 - the
+    # configuration chromium selects). The oracle itself was validated
+    # byte-exact against the reference binary on the quota, rect-shift and
+    # measureText surfaces before vector generation.
+    ORACLE_VECTORS = [
+        ("12345_pos", 0xA92B153FC1216D62),
+        ("54321_pos", 0xB4965E8719F44700),
+        ("5_pos", 0x2BD55EDD30C57F8D),
+        ("7audio", 0x741559833C5EBBEA),
+        ("12345audio", 0x2E222137731F0D43),
+        ("12345clientrects_noise_x", 0x363BE18E2CEE3DB5),
+    ]
+
+    # (input_hex, expected_hash) covering every length class boundary
+    ORACLE_LEN_VECTORS = [
+        ("", 0x9AE16A3B2F90404F),
+        ("75", 0x3209EB3876215D43),
+        ("6461", 0x3C16D437676D6DD0),
+        ("786968", 0xAE743106C4BEEB63),
+        ("68657864", 0x8FDFDFD4F24BFD0F),
+        ("7678726373", 0xC75485797E872BBE),
+        ("71746172677775", 0x3B56EEC943EF8BE2),
+        ("77726e686f73697a", 0xF2B879DDA2E66355),
+        ("61797a66776e6b6965", 0x4C97A685075933DF),
+        ("6975777268766b79796268627a6b6d", 0x423EE75EB0411A8E),
+        ("69636773776b6775706d756f65696568", 0x458A55E64C23908F),
+        ("7872726978736e736d6c68657170637962", 0x862A4818DD1B7551),
+        ("69767067726578737370687a707a6e676464766e6c6e6e6f", 0x3676F042B5AE7087),
+        ("7170696263756e6962616b7965756966786f72776e72616463776572626c73", 0x9FBBA6E1E9329DCE),
+        ("72656e65626a6c7a626c67766876646c79726e74786568667a7a666e6166786b", 0x2526E5F5ADE11A4B),
+        ("7a6e7a76787a6869667a77646d627068676f6c6a7a68686176676d6b696379696c", 0xC29339B24C042D27),
+        ("616c6a796d6e727878727a74687068696e70616d6b76767a6d78666f657472616d7373766163756e", 0xB9ED1BF31468D551),
+        ("746f776c636e64686e736d71636d6a786b686b796663717564717167796c6c787565686465696766746579797563667975706f797379736f76737575746b75", 0x5C79D05A5291DA67),
+        (
+            "6b656f63706f756a7a6973626c71636a6f6f62626c6a6375637474716d6f73727a78626f7a7375676b74707165626f647a6b77637175666268776f6f71717466",
+            0xDB85A3109065D65E,
+        ),
+        (
+            "6c6c6a6d6e796b7674627a75756b636b6472766d6a69787674656b637376656c6a7577766d657477636a726d757a6b6576777876716375766e716c616c6a66676b",
+            0x0B0633AAD58B3AD7,
+        ),
+        (
+            "6e636e7466726a6b64636b766a6a6f74776e66776f6c6f62786c746e69757a626376756d6c717a787666616574767a6f6265636879756c6c6d73627465766f6c6c6f79637365716c6d6b7569686461786670716d7264697969776f67746a777067646563",
+            0x6D18271F30B83E68,
+        ),
+        (
+            "6f66776f637a766b766c776372726a6a6677777775667a6c716864677a65687a70616c72736c6f7a72657463636a6d777870716e796e7363656b75636f6f76716c65797275736679656e71626471656a66666b77686c716a63696775726965756a74726371756673736566767478746b736261636275797369756779736e7475",
+            0xCE1C568374011C7B,
+        ),
+    ]
+
+    def test_oracle_realistic_vectors(self):
+        for text, expected in self.ORACLE_VECTORS:
+            assert cityhash64_libcxx(text.encode()) == expected, text
+
+    def test_oracle_length_class_vectors(self):
+        for input_hex, expected in self.ORACLE_LEN_VECTORS:
+            data = bytes.fromhex(input_hex)
+            assert cityhash64_libcxx(data) == expected, f"len {len(data)}"
+
+    def test_city64_len_33_to_64_inputs_accepted(self):
+        # uint64 max = 20 digits + 19-byte measureText salt = 39 bytes,
+        # squarely in the len 33-64 class - must not raise
+        digest = cityhash64_libcxx(b"18446744073709551615clientrects_noise_x")
+        assert isinstance(digest, int)
 
     def test_max_length_input_accepted(self):
         # uint64 max = 20 digits + 12-byte salt = exactly 32 bytes

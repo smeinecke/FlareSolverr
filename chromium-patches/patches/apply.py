@@ -37,6 +37,7 @@ PATCH_IDS = [
     "screen-avail",  # Patch 18: screen.availWidth/availHeight work-area override
     "net-timing",  # Patch 19: resource-timing DNS synthesis (opt-in)
     "screen-geometry",  # Patch 20: screen geometry coherence (issue #200)
+    "fingerprint-noise",  # Patch 21: deterministic seeded readback noise (issue #204)
 ]
 
 
@@ -122,6 +123,12 @@ class PatchApplier:
         self.dry_run = False
         self.list_files_only = False
         self.patched_files: list[str] = []
+        # Generated (untracked) files created wholesale by the patchset.
+        # They are deliberately NOT part of patched_files: the build
+        # workflow reverts those with `git checkout --`, which fails for
+        # untracked paths and would break the whole revert batch. Generated
+        # files are cleaned with `rm -f` instead (--list-generated-files).
+        self.generated_files: list[str] = []
 
     def _ctx(self, content: str, pattern: str, radius: int = 20) -> str:
         """Return up to `radius` lines of context around `pattern` in `content`."""
@@ -140,6 +147,30 @@ class PatchApplier:
         hi = min(len(lines), best + radius // 2)
         numbered = [f"{lo + i + 1:5}: {line}" for i, line in enumerate(lines[lo:hi])]
         return "\n".join(numbered)
+
+    def write_file(self, rel_path: str, content: str, description: str) -> None:
+        """Create a generated source file with deterministic content.
+
+        Idempotent: rewriting identical content is a no-op. The path is
+        tracked in generated_files so the build workflow can remove it with
+        `rm -f` when rolling back to a patchset revision that does not
+        generate it (git checkout cannot revert untracked files).
+        """
+        if rel_path not in self.generated_files:
+            self.generated_files.append(rel_path)
+        if self.list_files_only:
+            return
+
+        p = pathlib.Path(rel_path)
+        if p.exists() and p.read_text() == content:
+            print(f"  SKIP  {rel_path}  ({description} - already up to date)")
+            return
+        if self.dry_run:
+            print(f"  WOULD_WRITE  {rel_path}  ({description})")
+            return
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+        print(f"  OK  {rel_path}  ({description})")
 
     def patch(self, rel_path: str, old: str, new: str, description: str, fallbacks: "list[str] | None" = None, required: bool = True) -> None:
         if rel_path not in self.patched_files:
@@ -753,6 +784,7 @@ class PatchApplier:
         self._patch_screen_avail()
         self._patch_net_timing()
         self._patch_screen_geometry()
+        self._patch_fingerprint_noise()
 
     def _patch_input_timing(self) -> None:
         # ------------------------------------------------------------------
@@ -1516,6 +1548,11 @@ class PatchApplier:
         for f in self.get_patched_files():
             print(f)
 
+    def print_generated_files(self) -> None:
+        """Print the list of generated (untracked) files, one per line."""
+        for path in self.generated_files:
+            print(path)
+
 
     def _patch_screen_geometry(self) -> None:
         # ------------------------------------------------------------------
@@ -1779,10 +1816,453 @@ class PatchApplier:
                 ],
             )
 
+    def _patch_fingerprint_noise(self) -> None:
+        # ------------------------------------------------------------------
+        # Patch 21 (default-on): deterministic seeded noise on readbacks
+        # (issue #204), replicating the reference binary's constructions
+        # bit-exactly. Noise is keyed off the raw --stealth-profile-seed
+        # decimal string concatenated with per-surface salts, hashed with
+        # libc++ std::__murmur2_or_cityhash<uint64_t,64> (ABI version 2,
+        # verified against chromium's buildtools __config_site).
+        #
+        # Evidence anchors (issue #204 consolidated spec, validated against a
+        # standalone build of the verbatim libc++ source): quota vectors
+        # byte-exact (seed 12345 -> 527953376, 54321 -> 594197555), rect
+        # shifts (12345 -> +1,+1; 54321 -> +2,+3; 77777 -> +4,+2 units/64),
+        # measureText factors invert with zero error for seeds 12345/54321.
+        #
+        # v159 injection design notes:
+        # - getImageData output buffers are always freshly allocated, noise
+        #   at the tail is safe.
+        # - toDataURL flows through ImageDataBuffer, whose zero-copy branch
+        #   aliases live canvas memory. Noise forces the copy path so the
+        #   noised pixmap is always privately owned.
+        # - toBlob/convertToBlob share CanvasAsyncBlobCreator, which peeks
+        #   zero-copy into image memory. Noise copies into a private bitmap
+        #   first and re-links skia_image_ so the peek picks up the noised
+        #   copy. LSB-set is idempotent by construction, but mutating shared
+        #   canvas memory is still unacceptable (application-owned data).
+        # - Geometry shifts apply at JS-boundary sites with a zero-sentinel
+        #   guard: detached elements and collapsed ranges must report exact
+        #   zeros.
+        # - Audio noise applies once at offline render completion, before
+        #   the promise resolves, so promise/event/copyFromChannel all agree
+        #   and repeated getChannelData reads are stable. Realtime requested
+        #   sample rates are honored (no flattening).
+        # ------------------------------------------------------------------
+        print("Patch 21: deterministic seeded readback noise with --stealth-noise")
+
+        # --- Generated helper header ---------------------------------------
+        # Content is deterministic; rewritten identically on rebuilds. The
+        # path is tracked as a generated file (removed with rm -f on rollback
+        # rather than git checkout, which cannot revert untracked files).
+        header_path = "third_party/blink/renderer/platform/stealth_noise.h"
+        header_content = open(
+            pathlib.Path(__file__).parent / "stealth_noise.h"
+        ).read()
+        self.write_file(header_path, header_content, "generate stealth noise helper header")
+
+        noise_include = '#include "third_party/blink/renderer/platform/stealth_noise.h"'
+
+        def add_noise_include(target: str) -> None:
+            self.add_include(target, noise_include)
+
+        # --- Forwarding ------------------------------------------------------
+        # The anchor encodes the list state after Patch 20 added its entries
+        # (run order: ..., net-timing, screen-geometry, then this).
+        self.patch(
+            "content/browser/renderer_host/render_process_host_impl.cc",
+            (
+                '      "stealth-input-fidelity",\n'
+                '      "stealth-storage-quota",\n'
+                '      "stealth-profile-seed",\n'
+                '      "stealth-screen-avail-size",\n'
+                '      "stealth-device-memory",\n'
+                '      "stealth-net-timing",\n'
+                '      "stealth-screen-size",\n'
+                '      "stealth-screen-avail-pos",\n'
+                "\n"
+                "      switches::kWebRtcMaxCaptureFramerate,"
+            ),
+            (
+                '      "stealth-input-fidelity",\n'
+                '      "stealth-storage-quota",\n'
+                '      "stealth-profile-seed",\n'
+                '      "stealth-screen-avail-size",\n'
+                '      "stealth-device-memory",\n'
+                '      "stealth-net-timing",\n'
+                '      "stealth-screen-size",\n'
+                '      "stealth-screen-avail-pos",\n'
+                '      "stealth-noise",\n'
+                "\n"
+                "      switches::kWebRtcMaxCaptureFramerate,"
+            ),
+            "forward stealth-noise to renderer process command line",
+        )
+
+        # --- Canvas getImageData ---------------------------------------------
+        # Verified upstream shape (chromium 159.0.8154.59
+        # base_rendering_context_2d.cc): pixels are read into the freshly
+        # created ImageData buffer and the tail returns it unconditionally.
+        gid_target = "third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc"
+        add_noise_include(gid_target)
+        self.patch(
+            gid_target,
+            (
+                "  }\n"
+                "\n"
+                "  return image_data;\n"
+                "}\n"
+                "\n"
+                "void BaseRenderingContext2D::putImageData("
+            ),
+            (
+                "  }\n"
+                "\n"
+                "  // Stealth: deterministic seeded readback noise (Patch 21).\n"
+                "  // The output buffer is always freshly allocated here, so\n"
+                "  // noise never touches shared canvas memory.\n"
+                "  if (image_data) {\n"
+                "    SkPixmap noise_pixmap = image_data->GetSkPixmap();\n"
+                "    if (noise_pixmap.info().bytesPerPixel() == 4) {\n"
+                "      stealth_noise::NoisePixels(\n"
+                "          static_cast<uint8_t*>(noise_pixmap.writable_addr()),\n"
+                "          sw, sh, noise_pixmap.rowBytes());\n"
+                "    }\n"
+                "  }\n"
+                "\n"
+                "  return image_data;\n"
+                "}\n"
+                "\n"
+                "void BaseRenderingContext2D::putImageData("
+            ),
+            "getImageData seeded noise",
+        )
+
+        # --- Canvas toDataURL (ImageDataBuffer) ------------------------------
+        # Verified upstream shape: the constructor either copies into private
+        # SkData (conversion/texture/lazy) or zero-copy peeks into the image.
+        # Noise forces the copy path so pixmap_ is always privately owned
+        # when noised.
+        idb_target = "third_party/blink/renderer/platform/graphics/image_data_buffer.cc"
+        add_noise_include(idb_target)
+        self.patch(
+            idb_target,
+            (
+                "  if (target_color_info != paint_image_info.colorInfo() ||\n"
+                "      paint_image.IsTextureBacked() || paint_image.IsLazyGenerated()) {"
+            ),
+            (
+                "  // Stealth: noise requires privately owned pixel memory\n"
+                "  // (Patch 21) - the peek branch below aliases shared image\n"
+                "  // data, so force the copy path whenever noise is active.\n"
+                "  if (target_color_info != paint_image_info.colorInfo() ||\n"
+                "      paint_image.IsTextureBacked() || paint_image.IsLazyGenerated() ||\n"
+                "      stealth_noise::Enabled()) {"
+            ),
+            "toDataURL force private copy when noise active",
+        )
+        self.patch(
+            idb_target,
+            (
+                "  is_valid_ = true;\n"
+                "}\n"
+                "\n"
+                "ImageDataBuffer::ImageDataBuffer(const SkPixmap& pixmap,"
+            ),
+            (
+                "  // Stealth: deterministic seeded readback noise (Patch 21).\n"
+                "  // The forced copy path above guarantees pixmap_ is private\n"
+                "  // whenever noise is active.\n"
+                "  if (stealth_noise::Enabled() && pixmap_.info().bytesPerPixel() == 4) {\n"
+                "    stealth_noise::NoisePixels(\n"
+                "        static_cast<uint8_t*>(pixmap_.writable_addr()),\n"
+                "        pixmap_.width(), pixmap_.height(), pixmap_.rowBytes());\n"
+                "  }\n"
+                "  is_valid_ = true;\n"
+                "}\n"
+                "\n"
+                "ImageDataBuffer::ImageDataBuffer(const SkPixmap& pixmap,"
+            ),
+            "toDataURL seeded noise",
+        )
+
+        # --- Canvas toBlob / OffscreenCanvas convertToBlob -------------------
+        # Verified upstream shape: the constructor peeks src_data_ zero-copy
+        # out of skia_image_. Insert a copy-noise-relink step before the
+        # peek: copy pixels into a private bitmap, noise them, re-link
+        # skia_image_ so the peek exposes the noised copy. The bitmap pixel
+        # ref is refcounted and kept alive by the skia_image_ member.
+        abc_target = "third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc"
+        add_noise_include(abc_target)
+        self.patch(
+            abc_target,
+            (
+                "      skia_image_->readPixels(info, pixel, info.minRowBytes(), 0, 0);\n"
+                "    }\n"
+                "\n"
+                "    if (skia_image_->peekPixels(&src_data_)) {"
+            ),
+            (
+                "      skia_image_->readPixels(info, pixel, info.minRowBytes(), 0, 0);\n"
+                "    }\n"
+                "\n"
+                "    // Stealth: deterministic seeded readback noise (Patch 21).\n"
+                "    // peekPixels below aliases the image's pixel memory, which\n"
+                "    // can be shared with the live canvas backing store - noise\n"
+                "    // must never mutate shared content. Copy into a private\n"
+                "    // bitmap, noise the copy, and re-link skia_image_ so the\n"
+                "    // peek picks up the noised private pixels.\n"
+                "    if (stealth_noise::Enabled() &&\n"
+                "        skia_image_->imageInfo().bytesPerPixel() == 4) {\n"
+                "      SkBitmap noise_copy;\n"
+                "      if (noise_copy.tryAllocPixels(skia_image_->imageInfo()) &&\n"
+                "          skia_image_->readPixels(noise_copy.pixmap(), 0, 0)) {\n"
+                "        SkPixmap noise_pixmap = noise_copy.pixmap();\n"
+                "        stealth_noise::NoisePixels(\n"
+                "            static_cast<uint8_t*>(noise_pixmap.writable_addr()),\n"
+                "            noise_pixmap.width(), noise_pixmap.height(),\n"
+                "            noise_pixmap.rowBytes());\n"
+                "        noise_copy.setImmutable();\n"
+                "        skia_image_ = noise_copy.asImage();\n"
+                "      }\n"
+                "    }\n"
+                "\n"
+                "    if (skia_image_->peekPixels(&src_data_)) {"
+            ),
+            "toBlob/convertToBlob seeded noise",
+        )
+
+        # --- measureText width scaling ---------------------------------------
+        # Verified upstream shape (text_metrics.cc): InitFromShapedText is the
+        # whole-text constructor path used by measureText only - the text
+        # cluster range constructor sets width_ = run_width and is untouched.
+        tm_target = "third_party/blink/renderer/core/html/canvas/text_metrics.cc"
+        add_noise_include(tm_target)
+        self.patch(
+            tm_target,
+            "  width_ = shaped_text_->width();\n",
+            (
+                "  // Stealth: deterministic seeded width scaling (Patch 21).\n"
+                "  width_ = shaped_text_->width() * stealth_noise::MeasureTextFactor();\n"
+            ),
+            "measureText seeded width scaling",
+        )
+
+        # --- Element geometry -------------------------------------------------
+        el_target = "third_party/blink/renderer/core/dom/element.cc"
+        add_noise_include(el_target)
+        self.patch(
+            el_target,
+            (
+                "DOMRect* Element::GetBoundingClientRect() {\n"
+                "  GetDocument().UpdateStyleAndLayoutForNode(this,\n"
+                "                                            DocumentUpdateReason::kJavaScript);\n"
+                "  return DOMRect::FromRectF(GetBoundingClientRectNoLifecycleUpdate());\n"
+                "}"
+            ),
+            (
+                "DOMRect* Element::GetBoundingClientRect() {\n"
+                "  GetDocument().UpdateStyleAndLayoutForNode(this,\n"
+                "                                            DocumentUpdateReason::kJavaScript);\n"
+                "  gfx::RectF stealth_rect = GetBoundingClientRectNoLifecycleUpdate();\n"
+                "  // Stealth: deterministic seeded subpixel shift (Patch 21).\n"
+                "  // The zero rect is the no-box sentinel (detached elements,\n"
+                "  // display:none) and must stay exact.\n"
+                "  if (stealth_noise::Enabled() && stealth_rect != gfx::RectF()) {\n"
+                "    double stealth_dx = 0.0, stealth_dy = 0.0;\n"
+                "    stealth_noise::RectShiftPx(stealth_dx, stealth_dy);\n"
+                "    stealth_rect.Offset(static_cast<float>(stealth_dx),\n"
+                "                        static_cast<float>(stealth_dy));\n"
+                "  }\n"
+                "  return DOMRect::FromRectF(stealth_rect);\n"
+                "}"
+            ),
+            "Element getBoundingClientRect seeded shift",
+        )
+        self.patch(
+            el_target,
+            (
+                "  for (auto& rect : rects) {\n"
+                "    GetDocument().AdjustRectForScrollAndAbsoluteZoom(rect,\n"
+                "                                                     *element_layout_object);\n"
+                "  }\n"
+                "  return MakeGarbageCollected<DOMRectList>(rects);\n"
+                "}\n"
+                "\n"
+                "HeapVector<Member<DOMQuad>> Element::getBoxQuads("
+            ),
+            (
+                "  for (auto& rect : rects) {\n"
+                "    GetDocument().AdjustRectForScrollAndAbsoluteZoom(rect,\n"
+                "                                                     *element_layout_object);\n"
+                "  }\n"
+                "  // Stealth: deterministic seeded subpixel shift (Patch 21).\n"
+                "  if (stealth_noise::Enabled()) {\n"
+                "    double stealth_dx = 0.0, stealth_dy = 0.0;\n"
+                "    stealth_noise::RectShiftPx(stealth_dx, stealth_dy);\n"
+                "    for (auto& rect : rects) {\n"
+                "      rect.Offset(static_cast<float>(stealth_dx),\n"
+                "                  static_cast<float>(stealth_dy));\n"
+                "    }\n"
+                "  }\n"
+                "  return MakeGarbageCollected<DOMRectList>(rects);\n"
+                "}\n"
+                "\n"
+                "HeapVector<Member<DOMQuad>> Element::getBoxQuads("
+            ),
+            "Element getClientRects seeded shift",
+        )
+
+        # --- Range geometry ---------------------------------------------------
+        rng_target = "third_party/blink/renderer/core/dom/range.cc"
+        add_noise_include(rng_target)
+        self.patch(
+            rng_target,
+            (
+                "DOMRect* Range::getBoundingClientRect() const {\n"
+                "  // TODO(crbug.com/1499981): This should be removed once synchronized scrolling\n"
+                "  // impact is understood.\n"
+                "  SyncScrollAttemptHeuristic::DidAccessScrollOffset();\n"
+                "  return DOMRect::FromRectF(BoundingRect());\n"
+                "}"
+            ),
+            (
+                "DOMRect* Range::getBoundingClientRect() const {\n"
+                "  // TODO(crbug.com/1499981): This should be removed once synchronized scrolling\n"
+                "  // impact is understood.\n"
+                "  SyncScrollAttemptHeuristic::DidAccessScrollOffset();\n"
+                "  gfx::RectF stealth_rect = BoundingRect();\n"
+                "  // Stealth: deterministic seeded subpixel shift (Patch 21).\n"
+                "  // The zero rect of a collapsed range must stay exact.\n"
+                "  if (stealth_noise::Enabled() && stealth_rect != gfx::RectF()) {\n"
+                "    double stealth_dx = 0.0, stealth_dy = 0.0;\n"
+                "    stealth_noise::RectShiftPx(stealth_dx, stealth_dy);\n"
+                "    stealth_rect.Offset(static_cast<float>(stealth_dx),\n"
+                "                        static_cast<float>(stealth_dy));\n"
+                "  }\n"
+                "  return DOMRect::FromRectF(stealth_rect);\n"
+                "}"
+            ),
+            "Range getBoundingClientRect seeded shift",
+        )
+        self.patch(
+            rng_target,
+            (
+                "  Vector<gfx::QuadF> quads;\n"
+                "  GetBorderAndTextQuads(quads);\n"
+                "\n"
+                "  return MakeGarbageCollected<DOMRectList>(quads);\n"
+                "}\n"
+                "\n"
+                "DOMRect* Range::getBoundingClientRect() const {"
+            ),
+            (
+                "  Vector<gfx::QuadF> quads;\n"
+                "  GetBorderAndTextQuads(quads);\n"
+                "\n"
+                "  // Stealth: deterministic seeded subpixel shift (Patch 21).\n"
+                "  // Translation commutes with bounding-box computation, so\n"
+                "  // shifting the quads shifts the reported rects exactly.\n"
+                "  if (stealth_noise::Enabled()) {\n"
+                "    double stealth_dx = 0.0, stealth_dy = 0.0;\n"
+                "    stealth_noise::RectShiftPx(stealth_dx, stealth_dy);\n"
+                "    const gfx::Vector2dF stealth_offset(\n"
+                "        static_cast<float>(stealth_dx), static_cast<float>(stealth_dy));\n"
+                "    for (auto& quad : quads) {\n"
+                "      quad += stealth_offset;\n"
+                "    }\n"
+                "  }\n"
+                "\n"
+                "  return MakeGarbageCollected<DOMRectList>(quads);\n"
+                "}\n"
+                "\n"
+                "DOMRect* Range::getBoundingClientRect() const {"
+            ),
+            "Range getClientRects seeded shift",
+        )
+
+        # --- Offline audio render completion ----------------------------------
+        # Verified upstream shape (offline_audio_context.cc OnChunkRendered):
+        # the completed buffer is handed to resolver->Resolve() and later to
+        # FireCompletionEvent - same object. Noise once before Resolve so all
+        # consumers agree and repeated getChannelData reads are stable.
+        oac_target = "third_party/blink/renderer/modules/webaudio/offline_audio_context.cc"
+        add_noise_include(oac_target)
+        self.add_include(
+            oac_target,
+            '#include "third_party/blink/renderer/modules/webaudio/audio_buffer.h"',
+            after_patterns=[
+                '#include "third_party/blink/renderer/modules/webaudio/audio_listener.h"',
+            ],
+        )
+        self.patch(
+            oac_target,
+            (
+                "  CHECK(rendered_buffer);\n"
+                "  // Keep the target queued across `Resolve()` so synchronous thenable getters\n"
+                "  // can enqueue more chunks without starting a duplicate render.\n"
+                "  resolver->Resolve(rendered_buffer.Get());"
+            ),
+            (
+                "  CHECK(rendered_buffer);\n"
+                "  // Stealth: deterministic seeded audio noise (Patch 21). Applied\n"
+                "  // once here, before first exposure, so the promise result,\n"
+                "  // the completion event and copyFromChannel all agree and\n"
+                "  // repeated getChannelData reads are stable.\n"
+                "  if (stealth_noise::Enabled()) {\n"
+                "    for (unsigned stealth_ch = 0;\n"
+                "         stealth_ch < rendered_buffer->numberOfChannels(); ++stealth_ch) {\n"
+                "      auto stealth_samples = rendered_buffer->getChannelData(stealth_ch)->AsSpan();\n"
+                "      stealth_noise::NoiseAudio(stealth_samples.data(),\n"
+                "                                stealth_samples.size());\n"
+                "    }\n"
+                "  }\n"
+                "  // Keep the target queued across `Resolve()` so synchronous thenable getters\n"
+                "  // can enqueue more chunks without starting a duplicate render.\n"
+                "  resolver->Resolve(rendered_buffer.Get());"
+            ),
+            "offline audio render completion seeded noise",
+        )
+
+        # --- WebGL readPixels ---------------------------------------------------
+        # Verified upstream shape (webgl_rendering_context_base.cc
+        # ReadPixelsHelper): the actual read is the last statement inside the
+        # ScopedDrawingBufferBinder scope. Noise restricted to RGBA/
+        # UNSIGNED_BYTE - other format/type combinations have layouts that
+        # byte-level noise would corrupt (floats, packed 565, depth). RGBA/
+        # UNSIGNED_BYTE rows are always tightly packed (width*4 is a
+        # multiple of every PACK_ALIGNMENT).
+        wgl_target = "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc"
+        add_noise_include(wgl_target)
+        self.patch(
+            wgl_target,
+            (
+                "    ContextGL()->ReadPixels(x, y, width, height, format, type, data);\n"
+                "  }\n"
+                "}"
+            ),
+            (
+                "    ContextGL()->ReadPixels(x, y, width, height, format, type, data);\n"
+                "    // Stealth: deterministic seeded readback noise (Patch 21),\n"
+                "    // RGBA/UNSIGNED_BYTE only - other format/type combinations\n"
+                "    // have memory layouts that byte-level noise would corrupt.\n"
+                "    if (format == GL_RGBA && type == GL_UNSIGNED_BYTE) {\n"
+                "      stealth_noise::NoisePixels(data, width, height,\n"
+                "                                 static_cast<size_t>(width) * 4);\n"
+                "    }\n"
+                "  }\n"
+                "}"
+            ),
+            "WebGL readPixels seeded noise",
+        )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Apply Chromium C++ patches")
     parser.add_argument("--dry-run", action="store_true", help="Show what would be patched without writing")
     parser.add_argument("--list-files", action="store_true", help="Print the list of files touched by patches and exit")
+    parser.add_argument("--list-generated-files", action="store_true", help="Print the list of generated (untracked) files created by patches and exit")
     parser.add_argument("--print-patch-ids", action="store_true", help="Print the logical patch IDs and exit")
     parser.add_argument("--write-manifest", metavar="PATH", help="Write a build-provenance manifest JSON to PATH and exit")
     args = parser.parse_args()
@@ -1797,7 +2277,7 @@ if __name__ == "__main__":
         sys.exit(0)
 
     applier = PatchApplier()
-    if args.list_files:
+    if args.list_files or args.list_generated_files:
         applier.list_files_only = True
         import io
 
@@ -1805,7 +2285,10 @@ if __name__ == "__main__":
         sys.stdout = io.StringIO()
         applier.run_patches()
         sys.stdout = _old_stdout
-        applier.print_patched_files()
+        if args.list_files:
+            applier.print_patched_files()
+        else:
+            applier.print_generated_files()
         sys.exit(0)
 
     if args.dry_run:

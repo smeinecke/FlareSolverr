@@ -154,6 +154,11 @@ jobs:
           grep -v '^v8/' /tmp/patched_files.txt | xargs --no-run-if-empty git checkout --
           # V8 is a submodule; revert its files inside the v8 repository
           grep '^v8/' /tmp/patched_files.txt | sed 's|^v8/||' | xargs --no-run-if-empty git -C v8 checkout --
+          # Generated untracked files (e.g. stealth_noise.h) cannot be reverted
+          # by git checkout - remove them so rollbacks to patchset revisions
+          # that do not generate them leave no stale files behind.
+          python3 ${{ github.workspace }}/chromium-patches/patches/apply.py --list-generated-files > /tmp/generated_files.txt
+          xargs --no-run-if-empty rm -f < /tmp/generated_files.txt
 
       - name: Apply patches
         env:

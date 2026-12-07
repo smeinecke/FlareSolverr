@@ -882,3 +882,389 @@ def test_every_patch_method_is_wired_into_run_patches():
     called = set(re.findall(r"self\.(_patch_\w+)\(\)", m.group(1)))
     unwired = defined - called
     assert not unwired, f"patch methods never invoked by run_patches: {unwired}"
+
+
+# ---------------------------------------------------------------------------
+# Patch 21 (fingerprint noise) fixtures and tests
+# ---------------------------------------------------------------------------
+
+FPN_RPH_REL = "content/browser/renderer_host/render_process_host_impl.cc"
+FPN_GID_REL = "third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc"
+FPN_IDB_REL = "third_party/blink/renderer/platform/graphics/image_data_buffer.cc"
+FPN_ABC_REL = "third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc"
+FPN_TM_REL = "third_party/blink/renderer/core/html/canvas/text_metrics.cc"
+FPN_EL_REL = "third_party/blink/renderer/core/dom/element.cc"
+FPN_RNG_REL = "third_party/blink/renderer/core/dom/range.cc"
+FPN_OAC_REL = "third_party/blink/renderer/modules/webaudio/offline_audio_context.cc"
+FPN_WGL_REL = "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc"
+FPN_HDR_REL = "third_party/blink/renderer/platform/stealth_noise.h"
+
+# The forwarding list in its post-Patch-20 state (run order 18 -> 19 -> 20
+# verified composition). Patch 21 anchors on exactly this shape.
+RPH_SNIPPET_21 = (
+    "      // Forward custom stealth switches to renderer processes.\n"
+    '      "stealth-input-fidelity",\n'
+    '      "stealth-storage-quota",\n'
+    '      "stealth-profile-seed",\n'
+    '      "stealth-screen-avail-size",\n'
+    '      "stealth-device-memory",\n'
+    '      "stealth-net-timing",\n'
+    '      "stealth-screen-size",\n'
+    '      "stealth-screen-avail-pos",\n'
+    "\n"
+    "      switches::kWebRtcMaxCaptureFramerate,\n"
+)
+
+# Exact needle regions copied from upstream chromium 159.0.8154.59 files.
+GID_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h"
+
+    namespace blink {
+
+    ImageData* BaseRenderingContext2D::getImageDataInternal(
+        int sx, int sy, int sw, int sh,
+        ImageDataSettings* image_data_settings,
+        ExceptionState& exception_state) {
+      ImageData* image_data = nullptr;
+      if (snapshot) {
+        if (!snapshot_rect.Intersects(image_data_rect)) {
+          return image_data;
+        }
+      }
+
+      return image_data;
+    }
+
+    void BaseRenderingContext2D::putImageData(ImageData* data,
+                                              int dx,
+                                              int dy,
+                                              ExceptionState& exception_state) {
+    }
+    """
+)
+
+IDB_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
+
+    namespace blink {
+
+    ImageDataBuffer::ImageDataBuffer(scoped_refptr<StaticBitmapImage> image) {
+      if (target_color_info != paint_image_info.colorInfo() ||
+          paint_image.IsTextureBacked() || paint_image.IsLazyGenerated()) {
+        sk_sp<SkData> data = SkData::MakeZeroInitialized(size);
+        pixmap_ = {info, data->writable_data(), info.minRowBytes()};
+        retained_image_ =
+            SkImages::RasterFromData(info, std::move(data), row_bytes);
+      } else {
+        retained_image_ = paint_image.GetSwSkImage();
+        if (!retained_image_->peekPixels(&pixmap_))
+          return;
+      }
+      is_valid_ = true;
+    }
+
+    ImageDataBuffer::ImageDataBuffer(const SkPixmap& pixmap,
+                                     const gfx::HDRMetadata& hdr_metadata) {
+    }
+    """
+)
+
+ABC_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.h"
+    #include "third_party/skia/include/core/SkBitmap.h"
+    #include "third_party/skia/include/core/SkImage.h"
+
+    namespace blink {
+
+    void Ctor() {
+      if (image_) {
+        if (skia_image_->isLazyGenerated()) {
+          uint8_t pixel[kMaxBytesPerPixel];
+          skia_image_->readPixels(info, pixel, info.minRowBytes(), 0, 0);
+        }
+
+        if (skia_image_->peekPixels(&src_data_)) {
+          static_bitmap_image_loaded_ = true;
+        }
+      }
+    }
+    """
+)
+
+TM_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/core/html/canvas/text_metrics.h"
+    #include "third_party/blink/renderer/core/geometry/dom_rect_read_only.h"
+
+    namespace blink {
+
+    void TextMetrics::InitFromShapedText() {
+      if (!shaped_text_->GetFont()) {
+        return;
+      }
+
+      width_ = shaped_text_->width();
+      const gfx::RectF& glyph_bounds = shaped_text_->GlyphBounds();
+    }
+    """
+)
+
+EL_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/core/dom/element.h"
+
+    namespace blink {
+
+    DOMRectList* Element::getClientRects() {
+      Vector<gfx::RectF> rects = GetClientRectsNoAdjustment();
+      if (rects.empty()) {
+        return MakeGarbageCollected<DOMRectList>();
+      }
+      LayoutObject* element_layout_object = GetLayoutObject();
+      DCHECK(element_layout_object);
+      for (auto& rect : rects) {
+        GetDocument().AdjustRectForScrollAndAbsoluteZoom(rect,
+                                                         *element_layout_object);
+      }
+      return MakeGarbageCollected<DOMRectList>(rects);
+    }
+
+    HeapVector<Member<DOMQuad>> Element::getBoxQuads(
+        const BoxQuadOptions* options,
+        ExceptionState& exception_state) const {
+    }
+
+    DOMRect* Element::GetBoundingClientRect() {
+      GetDocument().UpdateStyleAndLayoutForNode(this,
+                                                DocumentUpdateReason::kJavaScript);
+      return DOMRect::FromRectF(GetBoundingClientRectNoLifecycleUpdate());
+    }
+    """
+)
+
+RNG_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/core/dom/range.h"
+
+    namespace blink {
+
+    DOMRectList* Range::getClientRects() const {
+      owner_document_->UpdateStyleAndLayout(DocumentUpdateReason::kJavaScript);
+
+      Vector<gfx::QuadF> quads;
+      GetBorderAndTextQuads(quads);
+
+      return MakeGarbageCollected<DOMRectList>(quads);
+    }
+
+    DOMRect* Range::getBoundingClientRect() const {
+      // TODO(crbug.com/1499981): This should be removed once synchronized scrolling
+      // impact is understood.
+      SyncScrollAttemptHeuristic::DidAccessScrollOffset();
+      return DOMRect::FromRectF(BoundingRect());
+    }
+    """
+)
+
+OAC_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/modules/webaudio/offline_audio_context.h"
+
+    #include "base/metrics/histogram_functions.h"
+    #include "third_party/blink/renderer/modules/webaudio/audio_listener.h"
+
+    namespace blink {
+
+    void OfflineAudioContext::OnChunkRendered() {
+      CHECK(rendered_buffer);
+      // Keep the target queued across `Resolve()` so synchronous thenable getters
+      // can enqueue more chunks without starting a duplicate render.
+      resolver->Resolve(rendered_buffer.Get());
+    }
+    """
+)
+
+WGL_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+
+    namespace blink {
+
+    void WebGLRenderingContextBase::ReadPixelsHelper() {
+      {
+        ScopedDrawingBufferBinder binder(GetDrawingBuffer(), framebuffer);
+        if (!binder.Succeeded()) {
+          return;
+        }
+        ContextGL()->ReadPixels(x, y, width, height, format, type, data);
+      }
+    }
+    """
+)
+
+
+@pytest.fixture()
+def fpn_tree(tmp_path, monkeypatch):
+    for rel, content in (
+        (FPN_RPH_REL, RPH_SNIPPET_21),
+        (FPN_GID_REL, GID_SNIPPET),
+        (FPN_IDB_REL, IDB_SNIPPET),
+        (FPN_ABC_REL, ABC_SNIPPET),
+        (FPN_TM_REL, TM_SNIPPET),
+        (FPN_EL_REL, EL_SNIPPET),
+        (FPN_RNG_REL, RNG_SNIPPET),
+        (FPN_OAC_REL, OAC_SNIPPET),
+        (FPN_WGL_REL, WGL_SNIPPET),
+    ):
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _run_fpn():
+    applier = apply_module.PatchApplier()
+    applier._patch_fingerprint_noise()
+    return applier
+
+
+def test_fingerprint_noise_applies_cleanly(fpn_tree):
+    assert _run_fpn().errors == 0
+
+
+def test_fingerprint_noise_idempotent(fpn_tree):
+    first = _run_fpn()
+    assert first.errors == 0
+    second = _run_fpn()
+    assert second.errors == 0
+
+
+def test_fingerprint_noise_patch_id_registered():
+    assert "fingerprint-noise" in apply_module.PATCH_IDS
+
+
+def test_fingerprint_noise_generates_header(fpn_tree):
+    applier = _run_fpn()
+    assert applier.errors == 0
+    header = fpn_tree / FPN_HDR_REL
+    assert header.exists()
+    content = header.read_text()
+    # full-length city64 machinery
+    for symbol in (
+        "HashLen0to16",
+        "HashLen17to32",
+        "HashLen33to64",
+        "WeakHashLen32WithSeeds",
+        "NoisePixels",
+        "MeasureTextFactor",
+        "RectShiftPx",
+        "NoiseAudio",
+        "stealth-noise",
+        "stealth-profile-seed",
+    ):
+        assert symbol in content, symbol
+    # generated file is tracked separately from patched files so the build
+    # workflow can remove it with rm -f (git checkout cannot revert it)
+    assert FPN_HDR_REL in applier.generated_files
+    assert FPN_HDR_REL not in applier.patched_files
+
+
+def test_fingerprint_noise_header_is_deterministic_copy(fpn_tree):
+    """The generated header must be byte-identical to the repo source."""
+    import pathlib
+
+    _run_fpn()
+    repo_header = (pathlib.Path(apply_module.__file__).parent / "stealth_noise.h").read_text()
+    generated = (fpn_tree / FPN_HDR_REL).read_text()
+    assert generated == repo_header
+
+
+def test_fingerprint_noise_forwards_switch(fpn_tree):
+    assert _run_fpn().errors == 0
+    content = (fpn_tree / FPN_RPH_REL).read_text()
+    assert '"stealth-noise",' in content
+    # inserted after the screen-geometry entries, before the blank line
+    idx_pos = content.index('"stealth-screen-avail-pos",')
+    idx_noise = content.index('"stealth-noise",')
+    idx_rtc = content.index("switches::kWebRtcMaxCaptureFramerate,")
+    assert idx_pos < idx_noise < idx_rtc
+
+
+def test_fingerprint_noise_getimage_data(fpn_tree):
+    assert _run_fpn().errors == 0
+    content = (fpn_tree / FPN_GID_REL).read_text()
+    assert "stealth_noise::NoisePixels(" in content
+    assert "bytesPerPixel() == 4" in content
+    assert '#include "third_party/blink/renderer/platform/stealth_noise.h"' in content
+
+
+def test_fingerprint_noise_todataurl_forces_private_copy(fpn_tree):
+    assert _run_fpn().errors == 0
+    content = (fpn_tree / FPN_IDB_REL).read_text()
+    # the zero-copy peek branch must be unreachable when noise is active
+    assert "paint_image.IsLazyGenerated() ||\n      stealth_noise::Enabled()) {" in content
+    assert "stealth_noise::NoisePixels(" in content
+
+
+def test_fingerprint_noise_toblob_copy_relink(fpn_tree):
+    assert _run_fpn().errors == 0
+    content = (fpn_tree / FPN_ABC_REL).read_text()
+    assert "SkBitmap noise_copy;" in content
+    assert "skia_image_ = noise_copy.asImage();" in content
+    # noise must happen before the peek so the peek exposes the noised copy
+    assert content.index("noise_copy.setImmutable();") < content.index("if (skia_image_->peekPixels(&src_data_)) {")
+
+
+def test_fingerprint_noise_measuretext(fpn_tree):
+    assert _run_fpn().errors == 0
+    content = (fpn_tree / FPN_TM_REL).read_text()
+    assert "width_ = shaped_text_->width() * stealth_noise::MeasureTextFactor();" in content
+
+
+def test_fingerprint_noise_element_geometry(fpn_tree):
+    assert _run_fpn().errors == 0
+    content = (fpn_tree / FPN_EL_REL).read_text()
+    # zero-sentinel guard must be present so detached elements report exact zeros
+    assert "stealth_rect != gfx::RectF()" in content
+    assert content.count("stealth_noise::RectShiftPx") == 2
+
+
+def test_fingerprint_noise_range_geometry(fpn_tree):
+    assert _run_fpn().errors == 0
+    content = (fpn_tree / FPN_RNG_REL).read_text()
+    assert "stealth_rect != gfx::RectF()" in content
+    assert "quad += stealth_offset;" in content
+
+
+def test_fingerprint_noise_offline_audio(fpn_tree):
+    assert _run_fpn().errors == 0
+    content = (fpn_tree / FPN_OAC_REL).read_text()
+    assert "stealth_noise::NoiseAudio(" in content
+    assert '#include "third_party/blink/renderer/modules/webaudio/audio_buffer.h"' in content
+    # noise must be applied before the promise resolves
+    assert content.index("stealth_noise::NoiseAudio(") < content.index("resolver->Resolve(rendered_buffer.Get());")
+
+
+def test_fingerprint_noise_webgl_format_gated(fpn_tree):
+    assert _run_fpn().errors == 0
+    content = (fpn_tree / FPN_WGL_REL).read_text()
+    assert "format == GL_RGBA && type == GL_UNSIGNED_BYTE" in content
+    assert "stealth_noise::NoisePixels(data, width, height," in content
+
+
+def test_fingerprint_noise_missing_anchor_errors(fpn_tree):
+    target = fpn_tree / FPN_TM_REL
+    target.write_text(target.read_text().replace("width_ = shaped_text_->width();", ""))
+    assert _run_fpn().errors > 0
+
+
+def test_list_generated_files_excludes_tracked(fpn_tree):
+    """--list-generated-files prints only the untracked generated paths."""
+    applier = apply_module.PatchApplier()
+    applier.list_files_only = True
+    applier._patch_fingerprint_noise()
+    assert applier.generated_files == [FPN_HDR_REL]
