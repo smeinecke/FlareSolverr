@@ -902,6 +902,33 @@ class TestChromeOptionsConsolidation:
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["net-timing"])
         assert "--stealth-net-timing" not in options.arguments
 
+    def test_noise_on_by_default_with_manifest(self, monkeypatch):
+        monkeypatch.delenv("STEALTH_NOISE", raising=False)
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["fingerprint-noise"])
+        assert "--stealth-noise" in options.arguments
+
+    def test_noise_absent_without_manifest(self, monkeypatch):
+        monkeypatch.delenv("STEALTH_NOISE", raising=False)
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=[])
+        assert "--stealth-noise" not in options.arguments
+
+    @pytest.mark.parametrize("value", ["0", "false", "off", "FALSE", "Off"])
+    def test_noise_opt_out_env(self, monkeypatch, value):
+        monkeypatch.setenv("STEALTH_NOISE", value)
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["fingerprint-noise"])
+        assert "--stealth-noise" not in options.arguments
+
+    def test_noise_explicit_enable_is_default_equivalent(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_NOISE", "1")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["fingerprint-noise"])
+        assert "--stealth-noise" in options.arguments
+
+    def test_noise_omit_flags_ablation(self, monkeypatch):
+        monkeypatch.delenv("STEALTH_NOISE", raising=False)
+        monkeypatch.setenv("STEALTH_OMIT_FLAGS", "stealth-noise")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["fingerprint-noise"])
+        assert "--stealth-noise" not in options.arguments
+
     def test_webdriver_false_property_variant(self, monkeypatch):
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["webdriver-false"])
         # False-property variant: property must stay present -> no AutomationControlled removal.

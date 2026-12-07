@@ -655,6 +655,18 @@ def _custom_chromium_launch_args(
         # carried no DNS phase (the proxied shape).
         if os.environ.get("STEALTH_NET_TIMING", "").lower() in ("1", "true") and _custom_chromium_has_patch("net-timing"):
             stealth_switches.append("--stealth-net-timing")
+        # Patch 21 is default-on: deterministic seeded noise on canvas,
+        # measureText, geometry, offline-audio and WebGL readbacks (issue
+        # #204). Unlike the experimental patches it is part of the coherent
+        # identity baseline - random-per-load noise would itself be a bot
+        # signal, and the master seed is always present. STEALTH_NOISE=0
+        # disables it (ablation lever mirroring the reference binary's
+        # --fingerprint-noise=false); STEALTH_OMIT_FLAGS works as a
+        # secondary kill switch. Manifest-gated so older binaries deploy
+        # safely; without a seed the native side keeps noise off on its own.
+        noise_env = os.environ.get("STEALTH_NOISE", "").strip().lower()
+        if noise_env not in ("0", "false", "off") and _custom_chromium_has_patch("fingerprint-noise"):
+            stealth_switches.append("--stealth-noise")
         for switch in stealth_switches:
             name = switch.lstrip("-").split("=", 1)[0]
             if name not in omit_flags:

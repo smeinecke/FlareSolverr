@@ -1,0 +1,95 @@
+- generic [ref=f5e2]:
+  - navigation [ref=f5e3]:
+    - generic [ref=f5e4]:
+      - paragraph [ref=f5e6]: (unknown device)
+      - list [ref=f5e7]:
+        - listitem [ref=f5e8]:
+          - link " English" [ref=f5e9] [cursor=pointer]:
+            - /url: "#"
+            - generic [ref=f5e10]: 
+            - text: English
+        - listitem [ref=f5e12]:
+          - link " Help" [ref=f5e13] [cursor=pointer]:
+            - /url: "#"
+            - generic [ref=f5e14]: 
+            - text: Help
+          - text:         
+        - listitem [ref=f5e16]:
+          - link " Actions" [ref=f5e17] [cursor=pointer]:
+            - /url: "#"
+            - generic [ref=f5e18]: 
+            - text: Actions
+          - text:       
+  - generic [ref=f5e21]:
+    - region "Folders" [ref=f5e22]:
+      - heading "Folders" [level=3] [ref=f5e23]
+      - button " Add Folder" [ref=f5e25] [cursor=pointer]:
+        - generic [ref=f5e26]: 
+        - text: Add Folder
+      - separator [ref=f5e28]
+    - region "Devices" [ref=f5e29]:
+      - heading "This Device" [level=3] [ref=f5e30]
+      - generic [ref=f5e31]:
+        - button [expanded] [ref=f5e32] [cursor=pointer]:
+          - heading [level=4]
+        - table [ref=f5e37]:
+          - rowgroup [ref=f5e38]:
+            - row [ref=f5e39]:
+              - rowheader " Download Rate" [ref=f5e40]:
+                - generic [ref=f5e41]: 
+                - text: Download Rate
+              - cell [ref=f5e42]:
+                - link "0 B/s (0 B)" [ref=f5e43] [cursor=pointer]:
+                  - /url: "#"
+            - row [ref=f5e44]:
+              - rowheader " Upload Rate" [ref=f5e45]:
+                - generic [ref=f5e46]: 
+                - text: Upload Rate
+              - cell [ref=f5e47]:
+                - link "0 B/s (0 B)" [ref=f5e48] [cursor=pointer]:
+                  - /url: "#"
+            - row [ref=f5e49]:
+              - rowheader " Local State (Total)" [ref=f5e50]:
+                - generic [ref=f5e51]: 
+                - text: Local State (Total)
+              - cell " 0  0  ~0 B" [ref=f5e52]:
+                - generic [ref=f5e53]:
+                  - generic [ref=f5e54]: 
+                  - text: "0"
+                  - generic [ref=f5e55]: 
+                  - text: "0"
+                  - generic [ref=f5e56]: 
+                  - text: ~0 B
+            - row [ref=f5e57]:
+              - rowheader " Listeners" [ref=f5e58]:
+                - generic [ref=f5e59]: 
+                - text: Listeners
+              - cell [ref=f5e60]:
+                - link "0/" [ref=f5e62] [cursor=pointer]:
+                  - /url: ""
+            - row [ref=f5e63]:
+              - rowheader " Uptime" [ref=f5e64]:
+                - generic [ref=f5e65]: 
+                - text: Uptime
+              - cell "<1m" [ref=f5e66]
+            - row [ref=f5e67]:
+              - rowheader " Identification" [ref=f5e68]:
+                - generic [ref=f5e69]: 
+                - text: Identification
+              - cell [ref=f5e70]:
+                - generic:
+                  - link:
+                    - /url: ""
+            - row [ref=f5e71]:
+              - columnheader " Version" [ref=f5e72]:
+                - generic [ref=f5e73]: 
+                - text: Version
+              - cell [ref=f5e74]
+      - heading "Remote Devices" [level=3] [ref=f5e75]
+      - generic [ref=f5e77]:
+        - button " Recent Changes" [ref=f5e78] [cursor=pointer]:
+          - generic [ref=f5e79]: 
+          - text: Recent Changes
+        - button " Add Remote Device" [ref=f5e80] [cursor=pointer]:
+          - generic [ref=f5e81]: 
+          - text: Add Remote Device
