@@ -33,11 +33,19 @@ BROWSER_CONSISTENCY_SCRIPT = """
     outerHeight: w.outerHeight,
     innerWidth: w.innerWidth,
     innerHeight: w.innerHeight,
+    screenX: w.screenX,
+    screenY: w.screenY,
     screen: {
       width: w.screen.width,
       height: w.screen.height,
       availWidth: w.screen.availWidth,
       availHeight: w.screen.availHeight,
+      availLeft: w.screen.availLeft,
+      availTop: w.screen.availTop,
+    },
+    mediaQueries: {
+      deviceWidth: w.matchMedia(`(device-width: ${w.screen.width}px)`).matches,
+      deviceHeight: w.matchMedia(`(device-height: ${w.screen.height}px)`).matches,
     },
     visualViewport: w.visualViewport ? {
       width: w.visualViewport.width,

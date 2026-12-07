@@ -308,3 +308,33 @@ class TestUtilsIntegration:
         assert not [a for a in options.arguments if a.startswith("--stealth-")]
         # but geometry config channels still apply to stock chromium
         assert "--window-size=1920,1052" in options.arguments
+
+
+class TestAvailOrigin:
+    def test_gnome_profiles_have_top_panel_origin(self):
+        from flaresolverr.stealth_profile import PROFILE_POOL
+
+        for p in PROFILE_POOL:
+            if "gnome" in p.name:
+                assert p.avail_top == p.panel_height, p.name
+
+    def test_kde_and_tiling_have_zero_origin(self):
+        from flaresolverr.stealth_profile import PROFILE_POOL
+
+        for p in PROFILE_POOL:
+            if "gnome" not in p.name:
+                assert p.avail_top == 0, p.name
+
+    def test_avail_origin_inside_screen(self):
+        from flaresolverr.stealth_profile import PROFILE_POOL
+
+        for p in PROFILE_POOL:
+            assert 0 <= p.avail_top < p.height
+            assert p.avail_top + p.avail_height <= p.height
+
+    def test_browser_ui_constant(self):
+        # measured on stock Chrome in the issue #200 audit: the deduction is
+        # exactly 87px in both maximized and ordinary windows
+        from flaresolverr.stealth_profile import BROWSER_UI_HEIGHT_PX
+
+        assert BROWSER_UI_HEIGHT_PX == 87

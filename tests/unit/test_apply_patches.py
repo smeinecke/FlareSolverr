@@ -626,3 +626,259 @@ def test_net_timing_synthesis_points(nettiming_tree):
 def test_net_timing_missing_anchor_errors(nettiming_tree):
     (nettiming_tree / PRT_REL).write_text("namespace blink {}\n")
     assert _run_nettiming().errors >= 1
+
+
+# ---------------------------------------------------------------------------
+# Patch 20 (screen-geometry) fixtures and tests
+# ---------------------------------------------------------------------------
+
+# v159 shapes verified against the upstream tag.
+SCREEN_GEOM_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/core/frame/screen.h"
+    #include "base/numerics/safe_conversions.h"
+
+    int Screen::height() const {
+      if (!DomWindow())
+        return 0;
+      return GetRect(/*available=*/false).height();
+    }
+
+    int Screen::width() const {
+      if (!DomWindow())
+        return 0;
+      return GetRect(/*available=*/false).width();
+    }
+
+    int Screen::availLeft() const {
+      if (!DomWindow())
+        return 0;
+      return GetRect(/*available=*/true).x();
+    }
+
+    int Screen::availTop() const {
+      if (!DomWindow())
+        return 0;
+      return GetRect(/*available=*/true).y();
+    }
+
+    int Screen::availHeight() const {
+      if (!DomWindow())
+        return 0;
+      return GetRect(/*available=*/true).height();
+    }
+
+    int Screen::availWidth() const {
+      if (!DomWindow())
+        return 0;
+      return GetRect(/*available=*/true).width();
+    }
+    """
+)
+
+LDW_REL = "third_party/blink/renderer/core/frame/local_dom_window.cc"
+LDW_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+    #include "base/feature_list.h"
+
+    int LocalDOMWindow::screenX() const {
+      LocalFrame* frame = GetFrame();
+      if (!frame) {
+        return 0;
+      }
+
+      Page* page = frame->GetPage();
+      if (!page) {
+        return 0;
+      }
+
+      ChromeClient& chrome_client = page->GetChromeClient();
+      if (page->GetSettings().GetReportScreenSizeInPhysicalPixelsQuirk()) {
+        return static_cast<int>(
+            lroundf(chrome_client.RootWindowRect(*frame).x() *
+                    chrome_client.GetScreenInfo(*frame).device_scale_factor));
+      }
+      int screenX = chrome_client.RootWindowRect(*frame).x();
+      if (document() && document()->TextScaleMetaTagPresent()) {
+        screenX = static_cast<int>(lroundf(
+            screenX * chrome_client.GetScreenInfo(*frame).text_scale_multiplier));
+      }
+      return screenX;
+    }
+
+    int LocalDOMWindow::screenY() const {
+      LocalFrame* frame = GetFrame();
+      if (!frame) {
+        return 0;
+      }
+
+      Page* page = frame->GetPage();
+      if (!page) {
+        return 0;
+      }
+
+      ChromeClient& chrome_client = page->GetChromeClient();
+      if (page->GetSettings().GetReportScreenSizeInPhysicalPixelsQuirk()) {
+        return static_cast<int>(
+            lroundf(chrome_client.RootWindowRect(*frame).y() *
+                    chrome_client.GetScreenInfo(*frame).device_scale_factor));
+      }
+      int screenY = chrome_client.RootWindowRect(*frame).y();
+      return screenY;
+    }
+    """
+)
+
+MV_REL = "third_party/blink/renderer/core/css/media_values.cc"
+MV_SNIPPET = textwrap.dedent(
+    """\
+    #include "third_party/blink/renderer/core/css/media_values.h"
+
+    int MediaValues::CalculateDeviceWidth(LocalFrame* frame) {
+      DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
+      const display::ScreenInfo& screen_info =
+          frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);
+      int device_width = screen_info.rect.width();
+      if (frame->GetSettings()->GetReportScreenSizeInPhysicalPixelsQuirk()) {
+        device_width = static_cast<int>(
+            lroundf(device_width * screen_info.device_scale_factor));
+      }
+      return device_width;
+    }
+
+    int MediaValues::CalculateDeviceHeight(LocalFrame* frame) {
+      DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
+      const display::ScreenInfo& screen_info =
+          frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);
+      int device_height = screen_info.rect.height();
+      return device_height;
+    }
+    """
+)
+
+# Forwarding-list state after Patch 18 and Patch 19 added their entries
+# (run order: screen-avail, then net-timing).
+RPH_SNIPPET_20 = (
+    "      // Forward custom stealth switches to renderer processes.\n"
+    '      "stealth-native-ua",\n'
+    '      "stealth-no-media-devices",\n'
+    '      "stealth-input-fidelity",\n'
+    '      "stealth-storage-quota",\n'
+    '      "stealth-profile-seed",\n'
+    '      "stealth-screen-avail-size",\n'
+    '      "stealth-device-memory",\n'
+    '      "stealth-net-timing",\n'
+    "\n"
+    "      switches::kWebRtcMaxCaptureFramerate,\n"
+)
+
+RPH_REL = "content/browser/renderer_host/render_process_host_impl.cc"
+
+
+@pytest.fixture()
+def geom_tree(tmp_path, monkeypatch):
+    for rel, snippet in (
+        (SCREEN_REL, SCREEN_GEOM_SNIPPET),
+        (LDW_REL, LDW_SNIPPET),
+        (MV_REL, MV_SNIPPET),
+        (RPH_REL, RPH_SNIPPET_20),
+    ):
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(snippet)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _run_geom():
+    applier = apply_module.PatchApplier()
+    applier._patch_screen_geometry()
+    return applier
+
+
+def test_screen_geometry_applies_cleanly(geom_tree):
+    applier = _run_geom()
+    assert applier.errors == 0
+
+
+def test_screen_geometry_idempotent(geom_tree):
+    _run_geom()
+    applier = _run_geom()
+    assert applier.errors == 0
+
+
+def test_screen_geometry_forwards_switches(geom_tree):
+    _run_geom()
+    out = (geom_tree / RPH_REL).read_text()
+    assert '"stealth-screen-size",' in out
+    assert '"stealth-screen-avail-pos",' in out
+    assert out.index('"stealth-net-timing",') < out.index('"stealth-screen-size",')
+
+
+def test_screen_geometry_width_height_override(geom_tree):
+    _run_geom()
+    out = (geom_tree / SCREEN_REL).read_text()
+    assert "stealth_screen_width" in out
+    assert "stealth_screen_height" in out
+    assert '"stealth-screen-size"' in out
+    # original fallback preserved
+    assert "return GetRect(/*available=*/false).width();" in out
+    assert "return GetRect(/*available=*/false).height();" in out
+
+
+def test_screen_geometry_avail_pos_override(geom_tree):
+    _run_geom()
+    out = (geom_tree / SCREEN_REL).read_text()
+    assert "stealth_avail_pos_x" in out
+    assert "stealth_avail_pos_y" in out
+    assert '"stealth-screen-avail-pos"' in out
+    assert "return GetRect(/*available=*/true).x();" in out
+
+
+def test_screen_geometry_screenxy_maximized_scoped(geom_tree):
+    _run_geom()
+    out = (geom_tree / LDW_REL).read_text()
+    # the override must be scoped to maximized-shaped windows: the width
+    # comparison guards the return so popups keep honest positions. The
+    # threshold is the work-area width (avail), falling back to the screen
+    # width when no avail override is present.
+    assert "RootWindowRect(*frame).width() >= stealth_max_width" in out
+    assert '"stealth-screen-avail-size"' in out
+    assert out.count("stealth_avail_pos_x") >= 2 or "stealth_avail_pos_x" in out
+    assert "stealth_avail_pos_y" in out
+
+
+def test_screen_geometry_media_values_override(geom_tree):
+    _run_geom()
+    out = (geom_tree / MV_REL).read_text()
+    assert "stealth_screen_width" in out
+    assert "stealth_screen_height" in out
+    # base value replacement keeps the quirk-scaling structure intact
+    assert "device_scale_factor" in out
+
+
+def test_screen_geometry_missing_anchor_errors(geom_tree):
+    (geom_tree / SCREEN_REL).write_text("int unrelated() { return 0; }\n")
+    applier = _run_geom()
+    assert applier.errors > 0
+
+
+def test_screen_geometry_patch_id_registered():
+    assert "screen-geometry" in apply_module._patch_ids()
+
+
+def test_every_patch_method_is_wired_into_run_patches():
+    """Regression guard: a patch method that is never invoked compiles into
+    nothing while the static manifest still claims it - exactly the wiring
+    bug that made the first screen-geometry build a silent no-op."""
+    import pathlib
+    import re
+
+    src = (pathlib.Path(apply_module.__file__)).read_text()
+    defined = set(re.findall(r"def (_patch_\w+)\(self", src))
+    m = re.search(r"def run_patches\(self\) -> None:\n(.*?)\n    def ", src, re.DOTALL)
+    assert m, "run_patches body not found"
+    called = set(re.findall(r"self\.(_patch_\w+)\(\)", m.group(1)))
+    unwired = defined - called
+    assert not unwired, f"patch methods never invoked by run_patches: {unwired}"

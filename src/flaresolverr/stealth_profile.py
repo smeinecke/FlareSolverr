@@ -46,6 +46,7 @@ class StealthProfile:
     cores: int
     ram_gb: int  # informational; does not drive any surface (see module docstring)
     color_depth: int = 24
+    panel_at_top: bool = False
 
     def __post_init__(self) -> None:
         if self.cores < 2:
@@ -67,21 +68,37 @@ class StealthProfile:
         """Work-area height: screen height minus the top/bottom panel."""
         return self.height - self.panel_height
 
+    @property
+    def avail_left(self) -> int:
+        """Work-area x origin: zero while horizontal panels are not modeled."""
+        return 0
+
+    @property
+    def avail_top(self) -> int:
+        """Work-area y origin: the panel height for a top panel, else 0.
+
+        A GNOME-style top bar pushes the work area down by its own height;
+        a KDE-style bottom panel leaves the origin at zero while only the
+        height shrinks. Measured on a real paneled desktop (issue #200
+        audit): mate-panel 48px top reservation exposes availTop = 48.
+        """
+        return self.panel_height if self.panel_at_top else 0
+
 
 # Weighted pool of Linux-desktop-shaped fixed combinations. Weights sum to
 # 100; 1920x1080 dominates at 55% roughly in line with desktop fleet share.
 # Panel heights follow common Linux desktops: GNOME top bar ~27-28px, KDE
 # default panel ~32px, tiling/minimal window managers have none.
 PROFILE_POOL: tuple[StealthProfile, ...] = (
-    StealthProfile("desktop-1080p-gnome", 1920, 1080, panel_height=27, cores=8, ram_gb=16),
-    StealthProfile("desktop-1080p-gnome-alt", 1920, 1080, panel_height=28, cores=8, ram_gb=16),
+    StealthProfile("desktop-1080p-gnome", 1920, 1080, panel_height=27, cores=8, ram_gb=16, panel_at_top=True),
+    StealthProfile("desktop-1080p-gnome-alt", 1920, 1080, panel_height=28, cores=8, ram_gb=16, panel_at_top=True),
     StealthProfile("desktop-1080p-tiling", 1920, 1080, panel_height=0, cores=8, ram_gb=16),
     StealthProfile("desktop-1080p-kde", 1920, 1080, panel_height=32, cores=12, ram_gb=32),
     StealthProfile("laptop-1366-tiling", 1366, 768, panel_height=0, cores=4, ram_gb=8),
-    StealthProfile("laptop-1366-gnome", 1366, 768, panel_height=28, cores=4, ram_gb=8),
-    StealthProfile("laptop-1536-gnome", 1536, 864, panel_height=28, cores=8, ram_gb=16),
-    StealthProfile("desktop-1600-gnome", 1600, 900, panel_height=28, cores=8, ram_gb=16),
-    StealthProfile("desktop-1440x900-gnome", 1440, 900, panel_height=28, cores=8, ram_gb=8),
+    StealthProfile("laptop-1366-gnome", 1366, 768, panel_height=28, cores=4, ram_gb=8, panel_at_top=True),
+    StealthProfile("laptop-1536-gnome", 1536, 864, panel_height=28, cores=8, ram_gb=16, panel_at_top=True),
+    StealthProfile("desktop-1600-gnome", 1600, 900, panel_height=28, cores=8, ram_gb=16, panel_at_top=True),
+    StealthProfile("desktop-1440x900-gnome", 1440, 900, panel_height=28, cores=8, ram_gb=8, panel_at_top=True),
     StealthProfile("desktop-1440p-tiling", 2560, 1440, panel_height=0, cores=16, ram_gb=32),
     StealthProfile("desktop-1440p-kde", 2560, 1440, panel_height=32, cores=12, ram_gb=32),
 )
@@ -91,6 +108,15 @@ PROFILE_WEIGHTS: tuple[int, ...] = (20, 15, 12, 8, 8, 5, 8, 7, 5, 6, 6)
 # Fallback for code paths that cannot carry a selected profile: matches the
 # long-standing behavior (1920x1080, no panel deduction) most closely.
 DEFAULT_PROFILE = PROFILE_POOL[2]  # desktop-1080p-tiling
+
+# Browser UI height: the vertical space the tab strip and omnibox toolbar
+# occupy in a real browser window, so a maximized browser's layout viewport
+# is outer minus this value. Measured on stock Chrome 143 linux/CSD in the
+# issue #200 audit: exactly 87px in both a maximized 1920x1001 window and an
+# ordinary 900x700 window (inner 914 vs 613). Headless chromium natively
+# deducts a fictional 143px instead; the pipeline must size the viewport to
+# the real-browser value.
+BROWSER_UI_HEIGHT_PX = 87
 
 if len(PROFILE_POOL) != len(PROFILE_WEIGHTS):
     raise RuntimeError("PROFILE_POOL and PROFILE_WEIGHTS length mismatch")

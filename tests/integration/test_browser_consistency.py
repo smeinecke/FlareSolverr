@@ -105,3 +105,65 @@ class TestBrowserConsistency(unittest.TestCase):
             self.assertIn("[native code]", apis["webgl_getParameter"]["native_string"])
         finally:
             driver.quit()
+
+    @unittest.skipUnless(
+        os.environ.get("STEALTH_MODE", "standard") == "standard",
+        "geometry coherence requires the patched custom Chromium",
+    )
+    def test_screen_geometry_is_coherent(self):
+        """Issue #200: screen, window, and media-query surfaces must agree
+        with the shape real maximized Chrome exposes on a paneled desktop."""
+        from flaresolverr.stealth_profile import (
+            BROWSER_UI_HEIGHT_PX,
+            DEFAULT_PROFILE,
+                    )
+
+        driver = utils.get_webdriver()
+        try:
+            result = diagnostics.collect_browser_consistency(driver)
+            win = result["main"]["window"]
+            screen = win["screen"]
+
+            profile = getattr(driver, "_flaresolverr_profile", None)
+            if profile is None:
+                profile = DEFAULT_PROFILE
+
+            has_patch = utils._custom_chromium_has_patch("screen-geometry")
+            if not has_patch:
+                self.skipTest("binary does not advertise screen-geometry")
+
+            # Native surfaces follow the profile physical resolution.
+            self.assertEqual(screen["width"], profile.width)
+            self.assertEqual(screen["height"], profile.height)
+            self.assertEqual(screen["availWidth"], profile.avail_width)
+            self.assertEqual(screen["availHeight"], profile.avail_height)
+            self.assertEqual(screen["availTop"], profile.avail_top)
+            self.assertEqual(screen["availLeft"], 0)
+
+            # The core impossibility from the audit: avail must never be
+            # larger than the screen itself.
+            self.assertLessEqual(screen["availWidth"], screen["width"])
+            self.assertLessEqual(screen["availHeight"], screen["height"])
+
+            # Maximized maximized-window shape: outer fills the work area,
+            # inner is smaller by the measured browser-UI deduction, and
+            # the window sits at the work-area origin.
+            self.assertEqual(win["outerWidth"], profile.avail_width)
+            self.assertEqual(win["outerHeight"], profile.avail_height)
+            self.assertEqual(
+                win["innerHeight"],
+                profile.avail_height - BROWSER_UI_HEIGHT_PX,
+            )
+            self.assertLess(win["innerHeight"], win["outerHeight"])
+            self.assertEqual(win["screenX"], 0)
+            self.assertEqual(win["screenY"], profile.avail_top)
+
+            # innerWidth must not exceed availWidth either.
+            self.assertLessEqual(win["innerWidth"], screen["availWidth"])
+            self.assertLessEqual(win["innerHeight"], screen["availHeight"])
+
+            # CSS media queries must agree with the JS surfaces.
+            self.assertTrue(win["mediaQueries"]["deviceWidth"])
+            self.assertTrue(win["mediaQueries"]["deviceHeight"])
+        finally:
+            driver.quit()
