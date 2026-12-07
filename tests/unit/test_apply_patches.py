@@ -719,7 +719,13 @@ LDW_SNIPPET = textwrap.dedent(
       }
 
       ChromeClient& chrome_client = page->GetChromeClient();
-      return 0;
+      if (page->GetSettings().GetReportScreenSizeInPhysicalPixelsQuirk()) {
+        return static_cast<int>(
+            lroundf(chrome_client.RootWindowRect(*frame).y() *
+                    chrome_client.GetScreenInfo(*frame).device_scale_factor));
+      }
+      int screenY = chrome_client.RootWindowRect(*frame).y();
+      return screenY;
     }
     """
 )
@@ -832,8 +838,11 @@ def test_screen_geometry_screenxy_maximized_scoped(geom_tree):
     _run_geom()
     out = (geom_tree / LDW_REL).read_text()
     # the override must be scoped to maximized-shaped windows: the width
-    # comparison guards the return so popups keep honest positions
-    assert "RootWindowRect(*frame).width() >= stealth_screen_width" in out
+    # comparison guards the return so popups keep honest positions. The
+    # threshold is the work-area width (avail), falling back to the screen
+    # width when no avail override is present.
+    assert "RootWindowRect(*frame).width() >= stealth_max_width" in out
+    assert '"stealth-screen-avail-size"' in out
     assert out.count("stealth_avail_pos_x") >= 2 or "stealth_avail_pos_x" in out
     assert "stealth_avail_pos_y" in out
 

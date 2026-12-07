@@ -1533,8 +1533,10 @@ class PatchApplier:
         #   --stealth-screen-size=<w>,<h>      physical screen dimensions
         #   --stealth-screen-avail-pos=<x>,<y> work-area origin
         # screenX/screenY report the work-area origin only when the window
-        # actually spans the screen width (maximized-shaped); smaller windows
-        # (popups) keep their honest positions.
+        # actually spans the work-area width (maximized-shaped); smaller
+        # windows (popups) keep their honest positions. The width threshold
+        # prefers --stealth-screen-avail-size and falls back to the physical
+        # screen width when no avail override is present.
         # ------------------------------------------------------------------
         print("Patch 20: screen geometry coherence with --stealth-screen-size/--stealth-screen-avail-pos")
 
@@ -1687,18 +1689,27 @@ class PatchApplier:
                 "    return pos;\n"
                 "  }();\n"
                 f"  if ({posvar} >= 0) {{\n"
-                "    static const int stealth_screen_width = []() -> int {\n"
-                "      const std::string value =\n"
+                "    static const int stealth_max_width = []() -> int {\n"
+                "      const std::string avail =\n"
+                "          base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
+                '              "stealth-screen-avail-size");\n'
+                "      const size_t avail_comma = avail.find(',');\n"
+                "      int avail_width = 0;\n"
+                "      if (avail_comma != std::string::npos)\n"
+                "        base::StringToInt(avail.substr(0, avail_comma), &avail_width);\n"
+                "      if (avail_width > 0)\n"
+                "        return avail_width;\n"
+                "      const std::string screen =\n"
                 "          base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(\n"
                 '              "stealth-screen-size");\n'
-                "      const size_t comma = value.find(',');\n"
-                "      int width = 0;\n"
-                "      if (comma != std::string::npos)\n"
-                "        base::StringToInt(value.substr(0, comma), &width);\n"
-                "      return width;\n"
+                "      const size_t screen_comma = screen.find(',');\n"
+                "      int screen_width = 0;\n"
+                "      if (screen_comma != std::string::npos)\n"
+                "        base::StringToInt(screen.substr(0, screen_comma), &screen_width);\n"
+                "      return screen_width;\n"
                 "    }();\n"
-                "    if (stealth_screen_width > 0 &&\n"
-                "        chrome_client.RootWindowRect(*frame).width() >= stealth_screen_width)\n"
+                "    if (stealth_max_width > 0 &&\n"
+                "        chrome_client.RootWindowRect(*frame).width() >= stealth_max_width)\n"
                 f"      return {posvar};\n"
                 "  }\n"
             )
@@ -1751,7 +1762,6 @@ class PatchApplier:
                 cc,
                 '#include "base/command_line.h"',
                 after_patterns=[
-                    '#include "base/command_line.h"',
                     '#include "base/check.h"',
                     '#include "base/feature_list.h"',
                 ],
@@ -1760,7 +1770,6 @@ class PatchApplier:
                 cc,
                 '#include "base/strings/string_number_conversions.h"',
                 after_patterns=[
-                    '#include "base/strings/string_number_conversions.h"',
                     '#include "base/command_line.h"',
                 ],
             )

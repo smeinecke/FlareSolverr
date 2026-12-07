@@ -116,8 +116,7 @@ class TestBrowserConsistency(unittest.TestCase):
         from flaresolverr.stealth_profile import (
             BROWSER_UI_HEIGHT_PX,
             DEFAULT_PROFILE,
-            resolve_stealth_profile,
-        )
+                    )
 
         driver = utils.get_webdriver()
         try:
@@ -127,8 +126,7 @@ class TestBrowserConsistency(unittest.TestCase):
 
             profile = getattr(driver, "_flaresolverr_profile", None)
             if profile is None:
-                seed = getattr(driver, "_flaresolverr_profile_seed", None)
-                profile, _ = resolve_stealth_profile(seed) if seed else (DEFAULT_PROFILE, None)
+                profile = DEFAULT_PROFILE
 
             has_patch = utils._custom_chromium_has_patch("screen-geometry")
             if not has_patch:

@@ -69,6 +69,11 @@ class StealthProfile:
         return self.height - self.panel_height
 
     @property
+    def avail_left(self) -> int:
+        """Work-area x origin: zero while horizontal panels are not modeled."""
+        return 0
+
+    @property
     def avail_top(self) -> int:
         """Work-area y origin: the panel height for a top panel, else 0.
 

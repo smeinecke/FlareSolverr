@@ -649,7 +649,7 @@ def _custom_chromium_launch_args(
         # screen against the process-global avail values (issue #200 audit).
         if profile is not None and _custom_chromium_has_patch("screen-geometry"):
             stealth_switches.append(f"--stealth-screen-size={profile.width},{profile.height}")
-            stealth_switches.append(f"--stealth-screen-avail-pos=0,{profile.avail_top}")
+            stealth_switches.append(f"--stealth-screen-avail-pos={profile.avail_left},{profile.avail_top}")
         # Patch 19 is opt-in experimental like the input patches: per-host
         # deterministic DNS timing synthesis for entries whose connection
         # carried no DNS phase (the proxied shape).
@@ -685,7 +685,7 @@ def _build_chrome_options(
     # The window is sized to the profile's work area, not the full screen:
     # a maximized real browser never overlaps the desktop panel, so
     # inner/outer height must not exceed screen.availHeight.
-    options.add_argument(f"--window-size={profile.width},{profile.avail_height}")
+    options.add_argument(f"--window-size={profile.avail_width},{profile.avail_height}")
     options.add_argument("--disable-search-engine-choice-screen")
     options.add_argument("--disable-setuid-sandbox")
     options.add_argument("--disable-dev-shm-usage")
@@ -1013,7 +1013,7 @@ def _apply_screen_size_override(driver: WebDriver) -> None:
         driver.execute_cdp_cmd(
             "Emulation.setDeviceMetricsOverride",
             {
-                "width": profile.width,
+                "width": profile.avail_width,
                 "height": viewport_height,
                 "deviceScaleFactor": 1,
                 "mobile": False,
@@ -1023,7 +1023,7 @@ def _apply_screen_size_override(driver: WebDriver) -> None:
         )
         logger.info(
             "Applied screen size override: viewport %dx%d (screen %dx%d, was %dx%d).",
-            profile.width,
+            profile.avail_width,
             viewport_height,
             profile.width,
             profile.height,

@@ -1191,7 +1191,7 @@ class TestScreenSizeOverride:
         from flaresolverr.stealth_profile import BROWSER_UI_HEIGHT_PX, DEFAULT_PROFILE
 
         assert args["height"] == DEFAULT_PROFILE.avail_height - BROWSER_UI_HEIGHT_PX
-        assert args["width"] == DEFAULT_PROFILE.width
+        assert args["width"] == DEFAULT_PROFILE.avail_width
         assert args["screenWidth"] == DEFAULT_PROFILE.width
         assert args["screenHeight"] == DEFAULT_PROFILE.height
 
@@ -1240,7 +1240,7 @@ class TestScreenSizeOverride:
         opts = utils._build_chrome_options("standard", profile=profile, seed=seed)
         joined = "\n".join(opts.arguments)
         assert f"--stealth-screen-size={profile.width},{profile.height}" in joined
-        assert f"--stealth-screen-avail-pos=0,{profile.avail_top}" in joined
+        assert f"--stealth-screen-avail-pos={profile.avail_left},{profile.avail_top}" in joined
 
         monkeypatch.setattr(utils, "_custom_chromium_has_patch", lambda pid: pid == "screen-avail")
         opts2 = utils._build_chrome_options("standard", profile=profile, seed=seed)
