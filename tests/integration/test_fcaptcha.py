@@ -65,7 +65,7 @@ class TestFCaptcha(unittest.TestCase):
         return (data.get("solution") or {}).get("evalResult")
 
     def test_checkbox_widget_auto_solved(self):
-        session = f"fcaptcha-it-{uuid.uuid4().hex[:8]}"
+        session = f"local.v1.{uuid.uuid4().hex}"
         try:
             data = self._post_v1({"cmd": "sessions.create", "session": session})
             self.assertEqual(data.get("status"), "ok")
@@ -100,10 +100,13 @@ class TestFCaptcha(unittest.TestCase):
             server = ""
             deadline = time.time() + 15
             while time.time() < deadline:
-                server = self._eval(
-                    session,
-                    "return document.getElementById('checkbox-server')?.textContent || '';",
-                ) or ""
+                server = (
+                    self._eval(
+                        session,
+                        "return document.getElementById('checkbox-server')?.textContent || '';",
+                    )
+                    or ""
+                )
                 if server.strip():
                     break
                 time.sleep(1)
@@ -119,7 +122,7 @@ class TestFCaptcha(unittest.TestCase):
         smooth-scrolls. The form is only accepted when FCaptcha scores the
         interaction as human.
         """
-        session = f"fcaptcha-inv-{uuid.uuid4().hex[:8]}"
+        session = f"local.v1.{uuid.uuid4().hex}"
         try:
             data = self._post_v1({"cmd": "sessions.create", "session": session})
             self.assertEqual(data.get("status"), "ok")
@@ -143,13 +146,16 @@ class TestFCaptcha(unittest.TestCase):
             result = {}
             deadline = time.time() + 30
             while time.time() < deadline:
-                result = self._eval(
-                    session,
-                    "return {"
-                    "status: document.getElementById('invisible-status')?.textContent || '',"
-                    "score: document.getElementById('score-value')?.textContent || ''"
-                    "};",
-                ) or {}
+                result = (
+                    self._eval(
+                        session,
+                        "return {"
+                        "status: document.getElementById('invisible-status')?.textContent || '',"
+                        "score: document.getElementById('score-value')?.textContent || ''"
+                        "};",
+                    )
+                    or {}
+                )
                 terminal = result.get("status", "").lower()
                 # "analyzing behavior..." is an intermediate state; wait for
                 # the terminal verdict the demo renders after verification.

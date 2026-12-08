@@ -15,47 +15,47 @@ Basic Usage:
 
 Session Management:
     >>> # Create a session (persists cookies and browser state)
-    >>> session = client.sessions.create(
-    ...     "my_session_id",
+    >>> created = client.sessions.create(
     ...     enabled_services=["cloudflare", "ddos_guard"],  # Optional: override which challenge services are active
     ... )
+    >>> session_id = created.session  # canonical server-generated ID
     >>>
     >>> # Use the session for multiple requests
-    >>> response1 = client.request.get("https://example.com", session="my_session_id")
-    >>> response2 = client.request.get("https://example.com/profile", session="my_session_id")
+    >>> response1 = client.request.get("https://example.com", session=session_id)
+    >>> response2 = client.request.get("https://example.com/profile", session=session_id)
     >>>
     >>> # Interact with an existing session without re-navigating
     >>> # Get current page info (URL, title, cookies, source)
-    >>> info = client.sessions.get("my_session_id")
+    >>> info = client.sessions.get(session_id)
     >>> print(info.solution.url, info.solution.title)
     >>>
     >>> # Execute JavaScript in the session
-    >>> js_result = client.sessions.eval("my_session_id", "return document.title")
+    >>> js_result = client.sessions.eval(session_id, "return document.title")
     >>> print(js_result.solution.evalResult)
     >>>
     >>> # Capture DevTools network logs
-    >>> net = client.sessions.network("my_session_id")
+    >>> net = client.sessions.network(session_id)
     >>> print(f"Captured {len(net.solution.networkLogs)} events")
     >>>
     >>> # Click an element by XPath
-    >>> client.sessions.click("my_session_id", "//button[contains(.,'Verify')]")
+    >>> client.sessions.click(session_id, "//button[contains(.,'Verify')]")
     >>>
     >>> # Execute multiple actions (fill, click, wait, wait_for)
-    >>> client.sessions.action("my_session_id", [
+    >>> client.sessions.action(session_id, [
     ...     {"type": "wait", "seconds": 2},
     ...     {"type": "click", "selector": "//button", "humanLike": True},
     ...     {"type": "wait_for", "selector": "//div[@id='success']"},
     ... ])
     >>>
     >>> # Capture a screenshot
-    >>> screenshot = client.sessions.screenshot("my_session_id")
+    >>> screenshot = client.sessions.screenshot(session_id)
     >>> print(screenshot.solution.screenshot[:50])  # base64 PNG
     >>>
     >>> # Clear session context without closing the browser
-    >>> client.sessions.clear("my_session_id")
+    >>> client.sessions.clear(session_id)
     >>>
     >>> # Clean up when done
-    >>> client.sessions.destroy("my_session_id")
+    >>> client.sessions.destroy(session_id)
 
 Browser Actions (Form Filling):
     >>> from flaresolverr.client import ActionQueue

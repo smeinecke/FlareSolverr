@@ -19,7 +19,7 @@ from selenium.common import InvalidCookieDomainException
 from selenium.webdriver.chrome.webdriver import WebDriver
 from selenium.webdriver.common.by import By
 
-from flaresolverr import sessions, utils
+from flaresolverr import session_routing, sessions, utils
 from flaresolverr.backends.browser_context import BrowserContext, get_browser_context
 from flaresolverr.captcha_solvers import SOLVER_MANAGER, get_available_solvers, get_config_captcha_solver
 from flaresolverr.download_capture import BrowserDownloadCapture, CapturedDownload, encode_captured_download, remember_user_download_behavior
@@ -36,9 +36,23 @@ from flaresolverr.dtos import (
 )
 from flaresolverr.services import SERVICE_MANAGER
 from flaresolverr.services.cloudflare import CloudflareService
-from flaresolverr.sessions import SessionLimitExceededError, SessionsStorage
+from flaresolverr.sessions import SessionLimitExceededError, SessionNotFoundError, SessionsStorage
 from flaresolverr.turnstile_click import click_turnstile, get_turnstile_response, reset_turnstile, wait_for_turnstile
 from flaresolverr.utils import _human_like_click, _random_delay
+
+SESSION_COMMANDS_REQUIRING_SESSION = {
+    "sessions.destroy",
+    "sessions.eval",
+    "sessions.get",
+    "sessions.network",
+    "sessions.click",
+    "sessions.action",
+    "sessions.screenshot",
+    "sessions.clear",
+    "sessions.cdp",
+    "sessions.fetch",
+}
+
 
 ACCESS_DENIED_TITLES = [
     # Cloudflare
@@ -176,6 +190,8 @@ def _get_public_config() -> dict[str, Any]:
         "maxParallelRequests": _MAX_PARALLEL_REQUESTS,
         "chromeDisableOptimizations": utils.get_config_chrome_disable_optimizations(),
         "chromeExtraFlags": utils.get_config_chrome_extra_flags(),
+        "instanceId": session_routing.get_instance_id(),
+        "requireSessionHeader": session_routing.require_session_header_enabled(),
     }
 
 
@@ -191,6 +207,7 @@ def health_endpoint(details: bool = False) -> HealthResponse:
     res.sessionMaxRuntime = int(session_max_runtime.total_seconds()) if session_max_runtime is not None else None
     res.sessionIdleTimeout = int(utils.get_config_session_idle_timeout().total_seconds())
     res.version = utils.get_flaresolverr_version()
+    res.instanceId = session_routing.get_instance_id()
     res.config = _get_public_config()
 
     if details:
@@ -320,6 +337,18 @@ def controller_v1_endpoint(req: V1RequestBase) -> V1ResponseBase:
         res: V1ResponseBase
         try:
             res = _controller_v1_handler(req)
+        except session_routing.SessionRoutingError as e:
+            res = V1ResponseBase({})
+            res.__error_400__ = True
+            res.status = STATUS_ERROR
+            res.message = "Error: " + str(e)
+            logger.error(res.message)
+        except SessionNotFoundError as e:
+            res = V1ResponseBase({})
+            res.__error_404__ = True
+            res.status = STATUS_ERROR
+            res.message = "Error: " + str(e)
+            logger.error(res.message)
         except SessionLimitExceededError as e:
             res = V1ResponseBase({})
             res.__error_429__ = True
@@ -380,6 +409,11 @@ def _controller_v1_handler(req: V1RequestBase) -> V1ResponseBase:
     if req.cmd is None:
         raise RuntimeError("Request parameter 'cmd' is mandatory.")
 
+    if req.cmd in SESSION_COMMANDS_REQUIRING_SESSION and req.session is None:
+        raise session_routing.SessionRoutingError(f"Request parameter 'session' is mandatory in '{req.cmd}' command.")
+    if req.session is not None:
+        session_routing.validate_session_id(req.session, expected_owner=session_routing.get_instance_id())
+
     # set default values
     if req.maxTimeout is None or int(req.maxTimeout) < 1:
         req.maxTimeout = 60000
@@ -419,6 +453,8 @@ def _controller_v1_handler(req: V1RequestBase) -> V1ResponseBase:
     else:
         raise RuntimeError(f"Request parameter 'cmd' = '{req.cmd}' is invalid.")
 
+    if req.session is not None and getattr(res, "session", None) is None:
+        res.session = req.session
     return res
 
 
@@ -510,9 +546,9 @@ def _cmd_sessions_create(req: V1RequestBase) -> V1ResponseBase:
     session_id = session.session_id
 
     if not fresh:
-        return V1ResponseBase({"status": STATUS_OK, "message": "Session already exists.", "session": session_id})
+        return V1ResponseBase({"status": STATUS_OK, "message": "Session already exists.", "session": session_id, "sessionCreated": False})
 
-    return V1ResponseBase({"status": STATUS_OK, "message": "Session created successfully.", "session": session_id})
+    return V1ResponseBase({"status": STATUS_OK, "message": "Session created successfully.", "session": session_id, "sessionCreated": True})
 
 
 def _cmd_sessions_list(req: V1RequestBase) -> V1ResponseBase:
@@ -528,23 +564,29 @@ def _cmd_sessions_destroy(req: V1RequestBase) -> V1ResponseBase:
     existed = SESSIONS_STORAGE.destroy(session_id)
 
     if not existed:
-        raise RuntimeError("The session doesn't exist.")
+        raise SessionNotFoundError("The session doesn't exist.")
 
-    return V1ResponseBase({"status": STATUS_OK, "message": "The session has been removed."})
+    return V1ResponseBase({"status": STATUS_OK, "message": "The session has been removed.", "session": session_id})
+
+
+def _acquire_live_session_lock(session: sessions.Session, session_id: str) -> sessions.Session:
+    """Acquire a session driver lock only if the object is still the live entry."""
+    session.lock.acquire()
+    with SESSIONS_STORAGE._lock:
+        current = SESSIONS_STORAGE.sessions.get(session_id)
+        if current is not session or getattr(session, "retired", False):
+            session.lock.release()
+            raise SessionNotFoundError("The session doesn't exist.")
+    return session
 
 
 def _get_session_locked(session_id: str) -> sessions.Session:
-    """Look up a session under SESSIONS_STORAGE._lock and acquire its driver lock.
-
-    Raises Exception if the session doesn't exist.  This avoids the TOCTOU race
-    between SESSIONS_STORAGE.exists() and SESSIONS_STORAGE.sessions[session_id].
-    """
+    """Look up a session and acquire its driver lock without using retired entries."""
     with SESSIONS_STORAGE._lock:
         session = SESSIONS_STORAGE.sessions.get(session_id)
     if session is None:
-        raise RuntimeError("The session doesn't exist.")
-    session.lock.acquire()
-    return session
+        raise SessionNotFoundError("The session doesn't exist.")
+    return _acquire_live_session_lock(session, session_id)
 
 
 def _cmd_sessions_cleanup(req: V1RequestBase) -> V1ResponseBase:
@@ -1045,6 +1087,7 @@ def _get_session_driver(session_id: str, req: V1RequestBase, req_stealth_mode: s
         accept_language=req.acceptLanguage,
         max_runtime=max_runtime,
         idle_timeout=idle_timeout,
+        create_if_missing=False,
     )
 
     if fresh:
@@ -1052,9 +1095,11 @@ def _get_session_driver(session_id: str, req: V1RequestBase, req_stealth_mode: s
     else:
         logger.debug(f"existing session is used to perform the request (session_id={session_id}, lifetime={session.lifetime()!s}, ttl={ttl!s})")
 
-    # Acquire lock to prevent concurrent access to the same session
+    # Acquire lock to prevent concurrent access to the same session. The
+    # post-acquisition identity check prevents use of an entry retired by
+    # destroy/cleanup/rotation while this thread was waiting.
     logger.debug(f"acquiring session lock (session_id={session_id})")
-    session.lock.acquire()
+    _acquire_live_session_lock(session, session_id)
     logger.debug(f"session lock acquired (session_id={session_id})")
     return session, True
 
@@ -1105,6 +1150,8 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
         if details is not None:
             raise ChallengeError(msg, details=details)
         raise RuntimeError(msg)
+    except SessionNotFoundError:
+        raise
     except Exception as e:
         msg = "Error solving the challenge. " + str(e).replace("\n", "\\n")
         _abort_pending_raw_post(driver)

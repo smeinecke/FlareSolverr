@@ -52,16 +52,18 @@ client = FlareSolverrClient(base_url="http://localhost:8191", timeout=120.0)
 
 ### Sessions
 
+Sessions must be created explicitly. `request.get`/`request.post` return HTTP 404 for a missing session instead of implicitly creating one. The client validates canonical `<owner>.v1.<32 lowercase hex>` IDs and sends them identically in body and `X-FlareSolverr-Session`. See `HAPROXY-API-MIGRATION.md` at the repository root for migration details.
+
 ```python
-# Create a persistent session
+# Create a persistent session. Omit the ID so the server can place it and
+# return the canonical owner-encoded ID.
 response = client.sessions.create(
-    session_id="my_session",
     stealth_mode="standard",
     user_agent="Mozilla/5.0 ...",
     accept_language="de-DE,de",
     enabled_services=["cloudflare", "ddos_guard"],  # Optional: override which challenge services are active
 )
-session_id = response.session  # Auto-generated if not provided
+session_id = response.session  # Canonical server-generated ID
 
 # Use session for requests
 response = client.request.get("https://example.com", session=session_id)
@@ -84,7 +86,7 @@ client.sessions.destroy(session_id)
 ```python
 response = client.request.get(
     url="https://example.com",
-    session="my_session",  # Optional: reuse session
+    session=session_id,  # Optional: reuse an existing canonical session
     max_timeout=60000,  # Max wait time in ms (default: 60000)
     return_only_cookies=False,  # Only return cookies
     return_screenshot=False,  # Include base64 screenshot

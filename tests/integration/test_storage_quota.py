@@ -141,9 +141,7 @@ def _read_quota(switch_args):
     if switch_args:
         for switch_arg in reversed(switch_args):
             args.insert(1, switch_arg)
-    proc = subprocess.Popen(
-        args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
-    )
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     try:
         port_file = os.path.join(profile_dir, "DevToolsActivePort")
         debug_port = None
@@ -285,7 +283,7 @@ class TestStorageQuotaProductionPath(unittest.TestCase):
 
         import requests
 
-        session = f"quota-{uuid.uuid4().hex[:8]}"
+        session = f"local.v1.{uuid.uuid4().hex}"
         quota = None
         origin = _HttpOrigin()
         try:

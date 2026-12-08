@@ -57,7 +57,7 @@ class TestPrivateCaptcha(unittest.TestCase):
         return res.json()
 
     def test_widget_auto_solved(self):
-        session = f"privatecaptcha-it-{uuid.uuid4().hex[:8]}"
+        session = f"local.v1.{uuid.uuid4().hex}"
         try:
             data = self._post_v1({"cmd": "sessions.create", "session": session})
             self.assertEqual(data.get("status"), "ok")

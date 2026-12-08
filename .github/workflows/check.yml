@@ -354,7 +354,7 @@ jobs:
       - name: Verify chrome launched with experimental flags
         run: |
           curl -s -X POST http://127.0.0.1:8191/v1 -H 'Content-Type: application/json' \
-            -d '{"cmd": "sessions.create", "session": "flagcheck"}' > /dev/null
+            -d '{"cmd": "sessions.create", "session": "local.v1.00000000000000000000000000000000"}' > /dev/null
           sleep 3
           if pgrep -af "stealth-input-fidelity" | grep -q chrome; then
             echo "chrome carries --stealth-input-fidelity"
@@ -394,7 +394,7 @@ jobs:
             echo "binary manifest lacks net-timing - flag check skipped (expected pre-merge)"
           fi
           curl -s -X POST http://127.0.0.1:8191/v1 -H 'Content-Type: application/json' \
-            -d '{"cmd": "sessions.destroy", "session": "flagcheck"}' > /dev/null
+            -d '{"cmd": "sessions.destroy", "session": "local.v1.00000000000000000000000000000000"}' > /dev/null
 
       - name: Run input fidelity and timing tests end-to-end
         env:

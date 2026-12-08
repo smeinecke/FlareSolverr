@@ -182,7 +182,7 @@ def navigate_session_page(api_url: str, session_id: str, page_url: str):
 
 @pytest.fixture(scope="module")
 def download_session(api_url):
-    session_id = f"download-test-{uuid.uuid4().hex[:8]}"
+    session_id = f"local.v1.{uuid.uuid4().hex}"
     api(api_url, {"cmd": "sessions.create", "session": session_id}, timeout=60)
     yield session_id
     try:

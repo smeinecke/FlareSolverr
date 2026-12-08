@@ -239,7 +239,7 @@ class TestInputTiming(unittest.TestCase):
 
         import requests
 
-        session = f"input-timing-{uuid.uuid4().hex[:8]}"
+        session = f"local.v1.{uuid.uuid4().hex}"
         try:
             with _ProbeServer() as probe:
                 r = requests.post(f"{base_url}/v1", json={"cmd": "sessions.create", "session": session}, timeout=60).json()

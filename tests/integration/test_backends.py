@@ -407,28 +407,34 @@ class TestApiWithBackends(unittest.TestCase):
         return res.json()
 
     def test_request_get_google(self):
-        result = self._post({
-            "cmd": "request.get",
-            "url": "https://www.google.com",
-            "maxTimeout": 60000,
-        })
+        result = self._post(
+            {
+                "cmd": "request.get",
+                "url": "https://www.google.com",
+                "maxTimeout": 60000,
+            }
+        )
         self.assertEqual(result.get("status"), "ok")
         self.assertIn("Google", result.get("solution", {}).get("title", ""))
 
     def test_session_create_and_destroy(self):
-        create_res = self._post({
-            "cmd": "sessions.create",
-            "session": "test-backend-session",
-        })
+        create_res = self._post(
+            {
+                "cmd": "sessions.create",
+                "session": "local.v1." + "0" * 32,
+            }
+        )
         self.assertEqual(create_res.get("status"), "ok")
 
         list_res = self._post({"cmd": "sessions.list"})
-        self.assertIn("test-backend-session", list_res.get("sessions", []))
+        self.assertIn("local.v1." + "0" * 32, list_res.get("sessions", []))
 
-        destroy_res = self._post({
-            "cmd": "sessions.destroy",
-            "session": "test-backend-session",
-        })
+        destroy_res = self._post(
+            {
+                "cmd": "sessions.destroy",
+                "session": "local.v1." + "0" * 32,
+            }
+        )
         self.assertEqual(destroy_res.get("status"), "ok")
 
 
@@ -451,6 +457,7 @@ class TestBackendScreenshot(unittest.TestCase):
             assert isinstance(b64, str) and len(b64) > 100
             # Verify it decodes to a valid PNG (magic bytes)
             import base64
+
             raw = base64.b64decode(b64)
             assert raw[:8] == b"\x89PNG\r\n\x1a\n", f"Not a valid PNG: {raw[:8]!r}"
         finally:
