@@ -471,3 +471,20 @@ def test_reuse_raises_on_invalid_proxy(monkeypatch) -> None:
     storage.create("s1", proxy={"url": "http://proxy:8080"})
     with pytest.raises(RuntimeError, match="schema required"):
         storage.create("s1", proxy={"url": "proxy:8080"})
+
+
+def test_destroy_retries_deferred_download_capture_dir(monkeypatch, tmp_path) -> None:
+    storage = sessions.SessionsStorage()
+    driver = DummyDriver()
+    deferred = tmp_path / "flaresolverr-download-deferred"
+    deferred.mkdir()
+    (deferred / "file.bin").write_bytes(b"x")
+    driver._flaresolverr_download_deferred_dirs = [str(deferred)]
+
+    monkeypatch.setattr(sessions.utils, "get_webdriver", lambda _proxy, stealth_mode=None, logging_prefs=None, for_session=False: driver)
+    monkeypatch.setattr(sessions.utils, "PLATFORM_VERSION", "posix")
+
+    storage.create("download-cleanup")
+    assert storage.destroy("download-cleanup") is True
+    assert not deferred.exists()
+    assert driver._flaresolverr_download_deferred_dirs == []
