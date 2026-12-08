@@ -294,8 +294,14 @@ class TestInputFidelity(unittest.TestCase):
             self.assertTrue(e["isTrusted"], f"untrusted {e['type']} in production path")
         pressure = downs[0]["pressure"]
         print(f"\n  production-path pointerdown.pressure: {pressure}")
-        if os.environ.get("STEALTH_INPUT_FIDELITY", "").lower() not in ("1", "true"):
-            print("  STEALTH_INPUT_FIDELITY not set on test side - strict assertions skipped")
+        # default-on world: the patch is active unless explicitly ablated,
+        # so strict assertions run unless the test env carries the ablation.
+        # NOTE: pressure is non-discriminating here - chromedriver-synthesized
+        # input natively yields 0.5 even unpatched (baseline finding). The
+        # discriminating server-path proof is Patch 15's negative-aging in
+        # the timing suite; this assertion documents pipeline health.
+        if os.environ.get("STEALTH_INPUT_FIDELITY", "").strip().lower() in ("0", "false", "off"):
+            print("  STEALTH_INPUT_FIDELITY ablated on test side - strict assertions skipped")
             return
         if not _manifest_has_fidelity():
             print("  binary manifest lacks input-fidelity - strict assertions skipped")

@@ -335,8 +335,6 @@ jobs:
           CHROME_EXE_PATH: /tmp/chromium/chrome
           FLARESOLVERR_CUSTOM_CHROMIUM: "true"
           STEALTH_MODE: standard
-          STEALTH_INPUT_TIMING: "1"
-          STEALTH_INPUT_FIDELITY: "1"
           STEALTH_STORAGE_QUOTA: "1024"
           STEALTH_NET_TIMING: "1"
         run: |
@@ -402,8 +400,6 @@ jobs:
           FLARESOLVERR_URL: http://127.0.0.1:8191
           DRIVER_BACKEND: custom_chromium
           CHROME_EXE_PATH: /tmp/chromium/chrome
-          STEALTH_INPUT_TIMING: "1"
-          STEALTH_INPUT_FIDELITY: "1"
           STEALTH_STORAGE_QUOTA: "1024"
           STEALTH_NET_TIMING: "1"
         run: |

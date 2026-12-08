@@ -602,17 +602,23 @@ def _custom_chromium_launch_args(
         ]
         if native_ua_active:
             stealth_switches.append("--stealth-native-ua")
-        # Patch 15 is opt-in experimental: it reshapes CDP input-event
-        # timestamps toward OS-level input shapes and is only passed when
-        # explicitly enabled, the binary manifest advertises the patch, and
-        # STEALTH_OMIT_FLAGS does not remove it (ablation path).
-        if os.environ.get("STEALTH_INPUT_TIMING", "").lower() in ("1", "true") and _custom_chromium_has_patch("input-timing"):
+        # Patch 15 is default-on: it reshapes CDP input-event timestamps
+        # toward OS-level input shapes. Stock CDP input arrives with
+        # machine-precision aging that behavioral collectors classify from a
+        # handful of events. STEALTH_INPUT_TIMING=0 ablates (mirrors the
+        # reference binary's levers); STEALTH_OMIT_FLAGS is the secondary
+        # kill switch. Manifest-gated so older binaries deploy safely.
+        timing_env = os.environ.get("STEALTH_INPUT_TIMING", "").strip().lower()
+        if timing_env not in ("0", "false", "off") and _custom_chromium_has_patch("input-timing"):
             stealth_switches.append("--stealth-input-timing")
-        # Patch 16 is opt-in experimental for the same reasons as Patch 15:
-        # input construction fidelity fixes (mouse pressure NaN, DOM code
-        # synthesis, renderer kFromDebugger strip) gated on the binary
-        # manifest with the same omit-flags ablation path.
-        if os.environ.get("STEALTH_INPUT_FIDELITY", "").lower() in ("1", "true") and _custom_chromium_has_patch("input-fidelity"):
+        # Patch 16 is default-on for the same reasons as Patch 15: input
+        # construction fidelity fixes (mouse pressure NaN, DOM code
+        # synthesis, renderer kFromDebugger strip). These reproduce shapes
+        # real hardware always produces - stock CDP's exact-zero pressure and
+        # empty key codes are shapes real hardware never produces.
+        # STEALTH_INPUT_FIDELITY=0 ablates; STEALTH_OMIT_FLAGS secondary.
+        fidelity_env = os.environ.get("STEALTH_INPUT_FIDELITY", "").strip().lower()
+        if fidelity_env not in ("0", "false", "off") and _custom_chromium_has_patch("input-fidelity"):
             stealth_switches.append("--stealth-input-fidelity")
         # Patch 17 is opt-in experimental like the input patches. The value
         # is parameterized: a positive integer is passed through as MiB,
