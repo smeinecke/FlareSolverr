@@ -10,17 +10,18 @@ import os
 import secrets
 import signal
 import sys
+import time
 from typing import Any, cast
 
 import certifi
 from bottle import Bottle, HTTPResponse, ServerAdapter, request, response, run
 from waitress import serve
 
-from flaresolverr import agent_check, flaresolverr_service, utils
+from flaresolverr import agent_check, flaresolverr_service, session_routing, utils
 from flaresolverr.bottle_plugins import prometheus_plugin
 from flaresolverr.bottle_plugins.error_plugin import error_plugin
 from flaresolverr.bottle_plugins.logger_plugin import logger_plugin
-from flaresolverr.dtos import V1RequestBase
+from flaresolverr.dtos import STATUS_ERROR, V1RequestBase
 
 env_proxy_url = os.environ.get("PROXY_URL", None)
 env_proxy_username = os.environ.get("PROXY_USERNAME", None)
@@ -76,13 +77,86 @@ def _require_v1_auth() -> None:
         )
 
 
-def _process_v1_request(data: dict[str, Any]) -> dict[str, Any]:
-    """Process a v1 API request: inject headers/env, dispatch, and return response."""
+def _v1_protocol_error(message: str, status_code: int = 400) -> dict[str, Any]:
+    """Return a normal v1 error envelope for pre-dispatch protocol failures."""
+    response.status = status_code
+    now_ms = int(time.time() * 1000)
+    return {
+        "status": STATUS_ERROR,
+        "message": "Error: " + message,
+        "startTimestamp": now_ms,
+        "endTimestamp": now_ms,
+        "version": utils.get_flaresolverr_version(),
+    }
+
+
+def _session_header_values() -> list[str]:
+    """Return all X-FlareSolverr-Session values, tolerating unit-test shims."""
+    headers_obj = getattr(request, "headers", None)
+    if headers_obj is not None and hasattr(headers_obj, "getall"):
+        return list(headers_obj.getall(session_routing.SESSION_HEADER))
+    get_header = getattr(request, "get_header", None)
+    if get_header is None:
+        return []
+    value = get_header(session_routing.SESSION_HEADER)
+    return [value] if value is not None else []
+
+
+def _validate_session_representations(data: dict[str, Any], path_session: str | None = None) -> str | None:
+    """Validate body/header/path session consistency and return the effective ID.
+
+    Raises ValueError with a client-facing message for protocol violations.
+    Canonical ownership/format validation happens in the service layer so direct
+    service calls are subject to the same rules.
+    """
+    body_present = "session" in data
+    body_session = data.get("session") if body_present else None
+    header_values = _session_header_values()
+
+    if len(header_values) > 1:
+        raise ValueError(f"Ambiguous duplicate {session_routing.SESSION_HEADER} headers.")
+    header_session = header_values[0] if header_values else None
+
+    representations: list[tuple[str, str]] = []
+    if body_present:
+        if body_session is None or not isinstance(body_session, str) or body_session == "":
+            raise ValueError("JSON field 'session' must be a non-empty canonical session ID when present.")
+        representations.append(("body", body_session))
+    if path_session is not None:
+        if not isinstance(path_session, str) or path_session == "":
+            raise ValueError("URL session must be a non-empty canonical session ID when present.")
+        representations.append(("url", path_session))
+    if header_session is not None:
+        if not isinstance(header_session, str) or header_session == "":
+            raise ValueError(f"Header '{session_routing.SESSION_HEADER}' must be a non-empty canonical session ID when present.")
+        representations.append(("header", header_session))
+
+    if not representations:
+        data.pop("session", None)
+        return None
+
+    distinct = {value for _source, value in representations}
+    if len(distinct) != 1:
+        raise ValueError("Conflicting session IDs in JSON body, URL path and X-FlareSolverr-Session header; all supplied representations must be identical.")
+
+    if session_routing.require_session_header_enabled() and (body_present or path_session is not None) and header_session is None:
+        raise ValueError(
+            f"Header '{session_routing.SESSION_HEADER}' is required for session-scoped requests in this deployment and must match the body/path session."
+        )
+
+    effective = representations[0][1]
+    data["session"] = effective
+    return effective
+
+
+def _process_v1_request(data: dict[str, Any], path_session: str | None = None) -> dict[str, Any]:
+    """Process a v1 API request: validate routing inputs, inject env, dispatch."""
     _require_v1_auth()
-    if not data.get("session"):
-        session_header = request.get_header("X-FlareSolverr-Session")
-        if session_header:
-            data["session"] = session_header
+    try:
+        _validate_session_representations(data, path_session=path_session)
+    except ValueError as e:
+        return _v1_protocol_error(str(e), status_code=400)
+
     if ("proxy" not in data or not data.get("proxy")) and env_proxy_url is not None and (env_proxy_username is None and env_proxy_password is None):
         logger.info("Using proxy URL ENV")
         data["proxy"] = {"url": env_proxy_url}
@@ -91,9 +165,13 @@ def _process_v1_request(data: dict[str, Any]) -> dict[str, Any]:
         data["proxy"] = {"url": env_proxy_url, "username": env_proxy_username, "password": env_proxy_password}
     req = V1RequestBase(data)
     res = flaresolverr_service.controller_v1_endpoint(req)
-    if getattr(res, "__error_429__", False):
+    if getattr(res, "__error_400__", False):
+        response.status = 400
+    elif getattr(res, "__error_404__", False):
+        response.status = 404
+    elif getattr(res, "__error_429__", False):
         response.status = 429
-    elif res.__error_500__:
+    elif getattr(res, "__error_500__", False):
         response.status = 500
     return utils.object_to_dict(res)
 
@@ -123,8 +201,7 @@ def controller_v1_sessions_destroy(session_id: str) -> dict[str, Any]:
     request_json = cast(Any, request.json)
     data = cast(dict[str, Any], request_json if isinstance(request_json, dict) else {})
     data["cmd"] = "sessions.destroy"
-    data["session"] = session_id
-    return _process_v1_request(data)
+    return _process_v1_request(data, path_session=session_id)
 
 
 @app.post("/v1/request/get")  # pyright: ignore[reportCallIssue]
@@ -215,6 +292,10 @@ if __name__ == "__main__":
     # webdriver is created, so we don't accidentally delete data for still
     # running sessions in other processes.
     utils._cleanup_orphaned_temp_dirs()
+
+    # Validate cluster/session ownership configuration before browser startup.
+    instance_id = session_routing.get_instance_id()
+    logger.info(f"FlareSolverr instance ID: {instance_id}")
 
     # test browser installation
     flaresolverr_service.test_browser_installation()

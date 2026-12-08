@@ -145,6 +145,7 @@ class V1Response:
     solution: ChallengeSolution | None = None
     session: str | None = None
     sessions: list[str] | None = None
+    sessionCreated: bool | None = None
     startTimestamp: int | None = None
     endTimestamp: int | None = None
     version: str | None = None
@@ -160,6 +161,7 @@ class V1Response:
             solution=ChallengeSolution.from_dict(solution_data) if solution_data else None,
             session=data.get("session"),
             sessions=data.get("sessions"),
+            sessionCreated=data.get("sessionCreated"),
             startTimestamp=data.get("startTimestamp"),
             endTimestamp=data.get("endTimestamp"),
             version=data.get("version"),
@@ -184,6 +186,7 @@ class HealthResponse:
     sessionMaxRuntime: int | None = None
     sessionIdleTimeout: int | None = None
     version: str | None = None
+    instanceId: str | None = None
     config: dict[str, Any] | None = None
     activeRequests: list[dict[str, Any]] | None = None
     sessions: list[dict[str, Any]] | None = None
@@ -200,6 +203,7 @@ class HealthResponse:
             sessionMaxRuntime=data.get("sessionMaxRuntime"),
             sessionIdleTimeout=data.get("sessionIdleTimeout"),
             version=data.get("version"),
+            instanceId=data.get("instanceId"),
             config=data.get("config"),
             activeRequests=data.get("activeRequests"),
             sessions=data.get("sessions"),

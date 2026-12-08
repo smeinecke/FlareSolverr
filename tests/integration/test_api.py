@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -15,6 +16,11 @@ from flaresolverr.dtos import STATUS_ERROR, STATUS_OK, HealthResponse, IndexResp
 from flaresolverr.services.cloudflare import CHALLENGE_PROBE_SCRIPT
 
 pytestmark = pytest.mark.integration
+
+
+def _fs_sid(label: str) -> str:
+    """Deterministic canonical standalone-owner session ID for tests."""
+    return "local.v1." + hashlib.sha256(label.encode()).hexdigest()[:32]
 
 
 def _find_obj_by_key(key: str, value: str, _list: list) -> dict | None:
@@ -595,7 +601,7 @@ class TestFlareSolverr(unittest.TestCase):
         _skip_unless_custom_chromium(self)
         # Create a session so we can evaluate JS on the loaded page and read
         # the structured testResults JSON instead of scraping HTML.
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_turnstile_workers"})
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_turnstile_workers")})
 
         res = self._request(
             "POST",
@@ -604,7 +610,7 @@ class TestFlareSolverr(unittest.TestCase):
                 "cmd": "request.get",
                 "url": self.turnstile_workers_url,
                 "maxTimeout": 120000,
-                "session": "test_turnstile_workers",
+                "session": _fs_sid("test_turnstile_workers"),
                 # The troubleshooter only enables its copy button once the
                 # diagnostic run is finalized (~3s) and the session-persistence
                 # POST resolves; wait so copyResults() is past its 'loading' guard.
@@ -640,7 +646,7 @@ class TestFlareSolverr(unittest.TestCase):
             "/v1",
             {
                 "cmd": "sessions.eval",
-                "session": "test_turnstile_workers",
+                "session": _fs_sid("test_turnstile_workers"),
                 "script": (
                     # On the current debug.challenges.cloudflare.com harness
                     # everything lives inside an IIFE; the only public trigger
@@ -722,7 +728,7 @@ class TestFlareSolverr(unittest.TestCase):
         Without hiddenFrameCount the probe reported "no markers" and the
         verify click was never attempted.
         """
-        session_id = "test_probe_hidden_frame"
+        session_id = _fs_sid("test_probe_hidden_frame")
         self._request("POST", "/v1", {"cmd": "sessions.create", "session": session_id})
         try:
 
@@ -1219,13 +1225,13 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIsNotNone(body.session)
 
     def test_v1_endpoint_sessions_create_with_session(self):
-        res = self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_create_session"})
+        res = self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_create_session")})
         self.assertEqual(res.status_code, 200)
 
         body = V1ResponseBase(self._get_json(res))
         self.assertEqual(STATUS_OK, body.status)
         self.assertEqual("Session created successfully.", body.message)
-        self.assertEqual(body.session, "test_create_session")
+        self.assertEqual(body.session, _fs_sid("test_create_session"))
 
     def test_v1_endpoint_sessions_create_proxy_http_param(self):
         if not _proxy_reachable(self.proxy_http_check_url):
@@ -1239,7 +1245,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIsNotNone(body.session)
 
     def test_v1_endpoint_sessions_list(self):
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_list_sessions"})
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_list_sessions")})
         res = self._request("POST", "/v1", {"cmd": "sessions.list"})
         self.assertEqual(res.status_code, 200)
 
@@ -1247,11 +1253,11 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertEqual(STATUS_OK, body.status)
         self.assertEqual("", body.message)
         self.assertGreaterEqual(len(body.sessions), 1)
-        self.assertIn("test_list_sessions", body.sessions)
+        self.assertIn(_fs_sid("test_list_sessions"), body.sessions)
 
     def test_v1_endpoint_sessions_destroy_existing_session(self):
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_destroy_sessions"})
-        res = self._request("POST", "/v1", {"cmd": "sessions.destroy", "session": "test_destroy_sessions"})
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_destroy_sessions")})
+        res = self._request("POST", "/v1", {"cmd": "sessions.destroy", "session": _fs_sid("test_destroy_sessions")})
         self.assertEqual(res.status_code, 200)
 
         body = V1ResponseBase(self._get_json(res))
@@ -1259,16 +1265,16 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertEqual("The session has been removed.", body.message)
 
     def test_v1_endpoint_sessions_destroy_non_existing_session(self):
-        res = self._request("POST", "/v1", {"cmd": "sessions.destroy", "session": "non_existing_session_name"}, status=500)
-        self.assertEqual(res.status_code, 500)
+        res = self._request("POST", "/v1", {"cmd": "sessions.destroy", "session": _fs_sid("non_existing_session_name")}, status=404)
+        self.assertEqual(res.status_code, 404)
 
         body = V1ResponseBase(self._get_json(res))
         self.assertEqual(STATUS_ERROR, body.status)
         self.assertEqual("Error: The session doesn't exist.", body.message)
 
     def test_v1_endpoint_request_get_with_session(self):
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_request_sessions"})
-        res = self._request("POST", "/v1", {"cmd": "request.get", "session": "test_request_sessions", "url": self.google_url})
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_request_sessions")})
+        res = self._request("POST", "/v1", {"cmd": "request.get", "session": _fs_sid("test_request_sessions"), "url": self.google_url})
         self.assertEqual(res.status_code, 200)
 
         body = V1ResponseBase(self._get_json(res))
@@ -1278,7 +1284,7 @@ class TestFlareSolverr(unittest.TestCase):
         self._request(
             "POST",
             "/v1",
-            {"cmd": "sessions.create", "session": "test_cleanup_idle", "sessionIdleTimeout": 0},
+            {"cmd": "sessions.create", "session": _fs_sid("test_cleanup_idle"), "sessionIdleTimeout": 0},
         )
         res = self._request("POST", "/v1", {"cmd": "sessions.cleanup"})
         self.assertEqual(res.status_code, 200)
@@ -1292,13 +1298,13 @@ class TestFlareSolverr(unittest.TestCase):
 
         res = self._request("POST", "/v1", {"cmd": "sessions.list"})
         body = V1ResponseBase(self._get_json(res))
-        self.assertNotIn("test_cleanup_idle", body.sessions)
+        self.assertNotIn(_fs_sid("test_cleanup_idle"), body.sessions)
 
     def test_v1_endpoint_sessions_cleanup_max_runtime(self):
         self._request(
             "POST",
             "/v1",
-            {"cmd": "sessions.create", "session": "test_cleanup_runtime", "sessionMaxRuntime": 0},
+            {"cmd": "sessions.create", "session": _fs_sid("test_cleanup_runtime"), "sessionMaxRuntime": 0},
         )
         res = self._request("POST", "/v1", {"cmd": "sessions.cleanup"})
         self.assertEqual(res.status_code, 200)
@@ -1309,16 +1315,16 @@ class TestFlareSolverr(unittest.TestCase):
 
         res = self._request("POST", "/v1", {"cmd": "sessions.list"})
         body = V1ResponseBase(self._get_json(res))
-        self.assertNotIn("test_cleanup_runtime", body.sessions)
+        self.assertNotIn(_fs_sid("test_cleanup_runtime"), body.sessions)
 
     # ---- Session interaction commands ----
 
     def test_v1_endpoint_sessions_get(self):
         """sessions.get returns current URL, title, cookies, response, userAgent."""
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_get_session"})
-        self._request("POST", "/v1", {"cmd": "request.get", "session": "test_get_session", "url": self.google_url})
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_get_session")})
+        self._request("POST", "/v1", {"cmd": "request.get", "session": _fs_sid("test_get_session"), "url": self.google_url})
 
-        res = self._request("POST", "/v1", {"cmd": "sessions.get", "session": "test_get_session"})
+        res = self._request("POST", "/v1", {"cmd": "sessions.get", "session": _fs_sid("test_get_session")})
         self.assertEqual(res.status_code, 200)
 
         body = V1ResponseBase(self._get_json(res))
@@ -1336,8 +1342,8 @@ class TestFlareSolverr(unittest.TestCase):
         )
 
     def test_v1_endpoint_sessions_get_missing_session(self):
-        res = self._request("POST", "/v1", {"cmd": "sessions.get", "session": "missing_session"}, status=500)
-        self.assertEqual(res.status_code, 500)
+        res = self._request("POST", "/v1", {"cmd": "sessions.get", "session": _fs_sid("missing_session")}, status=404)
+        self.assertEqual(res.status_code, 404)
 
         body = V1ResponseBase(self._get_json(res))
         self.assertEqual(STATUS_ERROR, body.status)
@@ -1345,15 +1351,15 @@ class TestFlareSolverr(unittest.TestCase):
 
     def test_v1_endpoint_sessions_eval(self):
         """sessions.eval executes JS and returns the result."""
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_eval_session"})
-        self._request("POST", "/v1", {"cmd": "request.get", "session": "test_eval_session", "url": self.google_url})
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_eval_session")})
+        self._request("POST", "/v1", {"cmd": "request.get", "session": _fs_sid("test_eval_session"), "url": self.google_url})
 
         res = self._request(
             "POST",
             "/v1",
             {
                 "cmd": "sessions.eval",
-                "session": "test_eval_session",
+                "session": _fs_sid("test_eval_session"),
                 "script": "return document.title",
             },
         )
@@ -1366,11 +1372,11 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertGreater(len(body.solution.cookies), 0)
 
     def test_v1_endpoint_sessions_eval_missing_script(self):
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_eval_no_script"})
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_eval_no_script")})
         res = self._request(
             "POST",
             "/v1",
-            {"cmd": "sessions.eval", "session": "test_eval_no_script"},
+            {"cmd": "sessions.eval", "session": _fs_sid("test_eval_no_script")},
             status=500,
         )
         self.assertEqual(res.status_code, 500)
@@ -1381,18 +1387,18 @@ class TestFlareSolverr(unittest.TestCase):
 
     def test_v1_endpoint_sessions_network(self):
         """sessions.network returns performance log entries when supported."""
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_network_session"})
-        self._request("POST", "/v1", {"cmd": "request.get", "session": "test_network_session", "url": self.google_url})
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_network_session")})
+        self._request("POST", "/v1", {"cmd": "request.get", "session": _fs_sid("test_network_session"), "url": self.google_url})
 
         # request.get drains the performance log for its own evidence capture,
         # so generate fresh traffic via an in-page same-origin fetch instead.
         self._request(
             "POST",
             "/v1",
-            {"cmd": "sessions.fetch", "session": "test_network_session", "url": "/", "method": "GET"},
+            {"cmd": "sessions.fetch", "session": _fs_sid("test_network_session"), "url": "/", "method": "GET"},
         )
 
-        res = self._request("POST", "/v1", {"cmd": "sessions.network", "session": "test_network_session"})
+        res = self._request("POST", "/v1", {"cmd": "sessions.network", "session": _fs_sid("test_network_session")})
         self.assertEqual(res.status_code, 200)
 
         body = V1ResponseBase(self._get_json(res))
@@ -1410,15 +1416,15 @@ class TestFlareSolverr(unittest.TestCase):
 
     def test_v1_endpoint_sessions_click(self):
         """sessions.click clicks an element by XPath."""
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_click_session"})
-        self._request("POST", "/v1", {"cmd": "request.get", "session": "test_click_session", "url": self.wikipedia_url}, status=200)
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_click_session")})
+        self._request("POST", "/v1", {"cmd": "request.get", "session": _fs_sid("test_click_session"), "url": self.wikipedia_url}, status=200)
 
         res = self._request(
             "POST",
             "/v1",
             {
                 "cmd": "sessions.click",
-                "session": "test_click_session",
+                "session": _fs_sid("test_click_session"),
                 "selector": "//a[@id='js-link-box-en']",
             },
         )
@@ -1430,15 +1436,15 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIsNotNone(body.solution.url)
 
     def test_v1_endpoint_sessions_click_missing_element(self):
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_click_missing"})
-        self._request("POST", "/v1", {"cmd": "request.get", "session": "test_click_missing", "url": self.wikipedia_url}, status=200)
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_click_missing")})
+        self._request("POST", "/v1", {"cmd": "request.get", "session": _fs_sid("test_click_missing"), "url": self.wikipedia_url}, status=200)
 
         res = self._request(
             "POST",
             "/v1",
             {
                 "cmd": "sessions.click",
-                "session": "test_click_missing",
+                "session": _fs_sid("test_click_missing"),
                 "selector": "//span[@id='nonexistent-span-12345']",
             },
             status=500,
@@ -1451,15 +1457,15 @@ class TestFlareSolverr(unittest.TestCase):
 
     def test_v1_endpoint_sessions_action(self):
         """sessions.action executes a list of browser actions."""
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_action_session"})
-        self._request("POST", "/v1", {"cmd": "request.get", "session": "test_action_session", "url": self.wikipedia_url}, status=200)
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_action_session")})
+        self._request("POST", "/v1", {"cmd": "request.get", "session": _fs_sid("test_action_session"), "url": self.wikipedia_url}, status=200)
 
         res = self._request(
             "POST",
             "/v1",
             {
                 "cmd": "sessions.action",
-                "session": "test_action_session",
+                "session": _fs_sid("test_action_session"),
                 "actions": [
                     {"type": "wait", "seconds": 1},
                     {"type": "click", "selector": "//a[@id='js-link-box-en']"},
@@ -1475,11 +1481,11 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIsNotNone(body.solution.url)
 
     def test_v1_endpoint_sessions_action_missing_actions(self):
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_action_missing"})
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_action_missing")})
         res = self._request(
             "POST",
             "/v1",
-            {"cmd": "sessions.action", "session": "test_action_missing"},
+            {"cmd": "sessions.action", "session": _fs_sid("test_action_missing")},
             status=500,
         )
         self.assertEqual(res.status_code, 500)
@@ -1490,15 +1496,15 @@ class TestFlareSolverr(unittest.TestCase):
 
     def test_v1_endpoint_sessions_action_eval(self):
         """sessions.action eval action returns JS result in evalResult."""
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_eval_session"})
-        self._request("POST", "/v1", {"cmd": "request.get", "session": "test_eval_session", "url": self.wikipedia_url}, status=200)
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_eval_session")})
+        self._request("POST", "/v1", {"cmd": "request.get", "session": _fs_sid("test_eval_session"), "url": self.wikipedia_url}, status=200)
 
         res = self._request(
             "POST",
             "/v1",
             {
                 "cmd": "sessions.action",
-                "session": "test_eval_session",
+                "session": _fs_sid("test_eval_session"),
                 "actions": [
                     {"type": "eval", "script": "return document.title"},
                 ],
@@ -1512,10 +1518,10 @@ class TestFlareSolverr(unittest.TestCase):
 
     def test_v1_endpoint_sessions_screenshot(self):
         """sessions.screenshot returns a base64 PNG."""
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_screenshot_session"})
-        self._request("POST", "/v1", {"cmd": "request.get", "session": "test_screenshot_session", "url": self.google_url})
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_screenshot_session")})
+        self._request("POST", "/v1", {"cmd": "request.get", "session": _fs_sid("test_screenshot_session"), "url": self.google_url})
 
-        res = self._request("POST", "/v1", {"cmd": "sessions.screenshot", "session": "test_screenshot_session"})
+        res = self._request("POST", "/v1", {"cmd": "sessions.screenshot", "session": _fs_sid("test_screenshot_session")})
         self.assertEqual(res.status_code, 200)
 
         body = V1ResponseBase(self._get_json(res))
@@ -1535,7 +1541,7 @@ class TestFlareSolverr(unittest.TestCase):
         hostname = urllib.parse.urlparse(self.google_url).hostname or self.google_url
 
         # Create a session without any proxy
-        self._request("POST", "/v1", {"cmd": "sessions.create", "session": "test_dynamic_proxy"})
+        self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_dynamic_proxy")})
 
         def assert_one_session():
             list_res = self._request("POST", "/v1", {"cmd": "sessions.list"})
@@ -1552,7 +1558,7 @@ class TestFlareSolverr(unittest.TestCase):
             "/v1",
             {
                 "cmd": "request.get",
-                "session": "test_dynamic_proxy",
+                "session": _fs_sid("test_dynamic_proxy"),
                 "url": self.google_url,
                 "proxy": {"url": self.proxy_url},
             },
@@ -1573,7 +1579,7 @@ class TestFlareSolverr(unittest.TestCase):
             "/v1",
             {
                 "cmd": "request.get",
-                "session": "test_dynamic_proxy",
+                "session": _fs_sid("test_dynamic_proxy"),
                 "url": self.google_url,
                 "proxy": {"url": self.proxy_url_2},
             },
@@ -1594,7 +1600,7 @@ class TestFlareSolverr(unittest.TestCase):
             "/v1",
             {
                 "cmd": "request.get",
-                "session": "test_dynamic_proxy",
+                "session": _fs_sid("test_dynamic_proxy"),
                 "url": self.google_url,
                 "proxy": {"url": ""},
             },

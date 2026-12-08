@@ -234,7 +234,7 @@ def test_controller_v1_uses_session_header_when_body_empty(monkeypatch) -> None:
     assert captured["req"].session == "header-session-123"
 
 
-def test_controller_v1_prefers_body_session_over_header(monkeypatch) -> None:
+def test_controller_v1_rejects_conflicting_body_and_header_sessions(monkeypatch) -> None:
     captured = {"req": None}
 
     monkeypatch.setattr(
@@ -257,9 +257,11 @@ def test_controller_v1_prefers_body_session_over_header(monkeypatch) -> None:
     monkeypatch.setattr(flaresolverr.flaresolverr_service, "controller_v1_endpoint", fake_controller)
     monkeypatch.setattr(flaresolverr.utils, "object_to_dict", lambda _res: {"ok": True})
 
-    flaresolverr.controller_v1()
+    result = flaresolverr.controller_v1()
 
-    assert captured["req"].session == "body-session-456"
+    assert captured["req"] is None
+    assert result["status"] == "error"
+    assert "Conflicting session IDs" in result["message"]
 
 
 def test_controller_v1_ignores_missing_session_header(monkeypatch) -> None:
@@ -415,7 +417,7 @@ def test_controller_v1_sessions_destroy_explicit_route_uses_url_session(monkeypa
     assert captured["req"].session == "url-session-456"
 
 
-def test_controller_v1_sessions_destroy_url_overrides_body_session(monkeypatch) -> None:
+def test_controller_v1_sessions_destroy_rejects_conflicting_url_and_body_sessions(monkeypatch) -> None:
     captured = {"req": None}
 
     monkeypatch.setattr(
@@ -435,10 +437,11 @@ def test_controller_v1_sessions_destroy_url_overrides_body_session(monkeypatch) 
     monkeypatch.setattr(flaresolverr.flaresolverr_service, "controller_v1_endpoint", fake_controller)
     monkeypatch.setattr(flaresolverr.utils, "object_to_dict", lambda _res: {"ok": True})
 
-    flaresolverr.controller_v1_sessions_destroy("url-session-456")
+    result = flaresolverr.controller_v1_sessions_destroy("url-session-456")
 
-    assert captured["req"].cmd == "sessions.destroy"
-    assert captured["req"].session == "url-session-456"
+    assert captured["req"] is None
+    assert result["status"] == "error"
+    assert "Conflicting session IDs" in result["message"]
 
 
 def test_controller_v1_request_get_explicit_route(monkeypatch) -> None:

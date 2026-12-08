@@ -10,7 +10,7 @@ from flaresolverr import flaresolverr_service, utils
 def _compute_state() -> str:
     """Return the HAProxy agent-check state based on remaining session capacity.
 
-    Returns ``up {weight}%`` where *weight* reflects the fraction of free
+    Returns ``ready {weight}%`` where *weight* reflects the fraction of free
     Chrome session slots (``(max_sessions - session_count) / max_sessions``).
     At or above ``SESSION_MAX_COUNT`` returns ``drain`` so HAProxy keeps the
     server up for existing sessions but stops routing new ones to it.
@@ -29,11 +29,11 @@ def _compute_state() -> str:
             return "drain"
 
         if max_sessions is None:
-            return "up 100%"
+            return "ready 100%"
         if session_count >= max_sessions:
             return "drain"
         weight = max(1, int((max_sessions - session_count) / max_sessions * 100))
-        return f"up {weight}%"
+        return f"ready {weight}%"
 
     except Exception:
         logger.exception("Agent-check _compute_state crashed — returning drain")

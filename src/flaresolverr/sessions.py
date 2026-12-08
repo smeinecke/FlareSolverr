@@ -9,16 +9,19 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, cast
-from uuid import uuid1
 
 from selenium.webdriver.chrome.webdriver import WebDriver
 
-from flaresolverr import utils
+from flaresolverr import session_routing, utils
 from flaresolverr.backends.browser_context import BrowserContext
 
 
 class SessionLimitExceededError(Exception):
     """Raised when creating a new session would exceed SESSION_MAX_COUNT."""
+
+
+class SessionNotFoundError(RuntimeError):
+    """Raised when a required persistent session is not present locally."""
 
 
 # Challenge services enabled by default for sessions and requests that do not
@@ -124,6 +127,7 @@ class Session:
     max_runtime: timedelta | None
     idle_timeout: timedelta
     proxy: dict[str, Any] | None
+    retired: bool
 
     def __init__(
         self,
@@ -151,6 +155,7 @@ class Session:
         self.max_runtime = max_runtime
         self.idle_timeout = idle_timeout if idle_timeout is not None else utils.get_config_session_idle_timeout()
         self.proxy = proxy
+        self.retired = False
 
     def lifetime(self) -> timedelta:
         return datetime.now() - self.created_at
@@ -266,7 +271,7 @@ class SessionsStorage:
         and existing session will be returned. Second argument defines if
         new session has been created (True) or an existing one was used (False).
         """
-        session_id = session_id or str(uuid1())
+        session_id = session_id or session_routing.new_session_id()
 
         with self._lock:
             if force_new:
@@ -332,24 +337,34 @@ class SessionsStorage:
         with self._lock:
             return session_id in self.sessions
 
-    def destroy(self, session_id: str) -> bool:
-        """destroy closes the driver instance and removes session from the storage.
-        The function is noop if session_id doesn't exist.
-        The function returns True if session was found and destroyed,
-        and False if session_id wasn't found.
-        """
+    def _pop_session(self, session_id: str, expected: Session | None = None) -> Session | None:
+        """Atomically remove and retire a session, optionally requiring object identity."""
         with self._lock:
-            if session_id not in self.sessions:
-                return False
-            session = self.sessions.pop(session_id)
+            session = self.sessions.get(session_id)
+            if session is None:
+                return None
+            if expected is not None and session is not expected:
+                return None
+            session.retired = True
+            return self.sessions.pop(session_id)
 
+    def _close_session_object(self, session: Session) -> None:
+        """Close a retired session after any active request releases its lock."""
+        lock_acquired = False
         try:
+            session.lock.acquire()
+            lock_acquired = True
             if utils.PLATFORM_VERSION == "nt":
                 session.driver.close()
             session.driver.quit()
         finally:
+            if lock_acquired:
+                try:
+                    session.lock.release()
+                except Exception:
+                    logger.debug("Failed to release retired session lock", exc_info=True)
             # Even when quit() blows up (dead browser, wedged driver) the
-            # zombie reaper and temp-dir cleanup must still run — otherwise a
+            # zombie reaper and temp-dir cleanup must still run - otherwise a
             # single failed destroy leaks processes and dirs for the session's
             # whole lifetime.
             browser_pid = getattr(session.driver, "browser_pid", None)
@@ -367,6 +382,25 @@ class SessionsStorage:
             # Clean up any leaked temp dirs from crashed or failed sessions
             utils._cleanup_orphaned_temp_dirs()
 
+    def destroy(self, session_id: str) -> bool:
+        """Close the driver and remove the session atomically.
+
+        The entry is retired before waiting for an active request to finish, so
+        new lookups fail immediately instead of acquiring a driver that is
+        about to be closed.
+        """
+        session = self._pop_session(session_id)
+        if session is None:
+            return False
+        self._close_session_object(session)
+        return True
+
+    def destroy_if_current(self, session: Session) -> bool:
+        """Destroy *session* only when it is still the stored object for its ID."""
+        popped = self._pop_session(session.session_id, expected=session)
+        if popped is None:
+            return False
+        self._close_session_object(popped)
         return True
 
     def get(
@@ -380,23 +414,13 @@ class SessionsStorage:
         max_runtime: timedelta | None = None,
         idle_timeout: timedelta | None = None,
         proxy: dict[str, Any] | None = None,
+        create_if_missing: bool = True,
     ) -> tuple[Session, bool]:
-        session, fresh = self.create(
-            session_id,
-            proxy=proxy,
-            stealth_mode=stealth_mode,
-            user_agent=user_agent,
-            accept_language=accept_language,
-            enabled_services=enabled_services,
-            max_runtime=max_runtime,
-            idle_timeout=idle_timeout,
-        )
-
-        if ttl is not None and not fresh and session.lifetime() > ttl:
-            logger.debug(f"session's lifetime has expired, so the session is recreated (session_id={session_id})")
+        with self._lock:
+            if not create_if_missing and session_id not in self.sessions:
+                raise SessionNotFoundError("The session doesn't exist.")
             session, fresh = self.create(
                 session_id,
-                force_new=True,
                 proxy=proxy,
                 stealth_mode=stealth_mode,
                 user_agent=user_agent,
@@ -406,7 +430,21 @@ class SessionsStorage:
                 idle_timeout=idle_timeout,
             )
 
-        return session, fresh
+            if ttl is not None and not fresh and session.lifetime() > ttl:
+                logger.debug(f"session's lifetime has expired, so the session is recreated (session_id={session_id})")
+                session, fresh = self.create(
+                    session_id,
+                    force_new=True,
+                    proxy=proxy,
+                    stealth_mode=stealth_mode,
+                    user_agent=user_agent,
+                    accept_language=accept_language,
+                    enabled_services=enabled_services,
+                    max_runtime=max_runtime,
+                    idle_timeout=idle_timeout,
+                )
+
+            return session, fresh
 
     def session_ids(self) -> list[str]:
         with self._lock:
@@ -424,7 +462,7 @@ class SessionsStorage:
         for session in snapshot:
             if session.lock.locked():
                 continue
-            if session.is_expired() and self.destroy(session.session_id):
+            if session.is_expired() and self.destroy_if_current(session):
                 logger.info(f"Session '{session.session_id}' destroyed by cleanup (expired)")
                 destroyed.append(session.session_id)
 

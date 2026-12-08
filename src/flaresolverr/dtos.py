@@ -168,6 +168,7 @@ class V1ResponseBase:
     message: str | None = None
     session: str | None = None
     sessions: list[str] | None = None
+    sessionCreated: bool | None = None
     startTimestamp: int | None = None
     endTimestamp: int | None = None
     version: str | None = None
@@ -181,6 +182,8 @@ class V1ResponseBase:
     # hidden vars
     __error_500__: bool = False
     __error_429__: bool = False
+    __error_400__: bool = False
+    __error_404__: bool = False
 
     def __init__(self, _dict: dict[str, Any]):
         self.__dict__.update(_dict)
@@ -206,6 +209,7 @@ class HealthResponse:
     sessionMaxRuntime: int | None = None
     sessionIdleTimeout: int | None = None
     version: str | None = None
+    instanceId: str | None = None
     config: dict[str, Any] | None = None
     activeRequests: list[dict[str, Any]] | None = None  # only when details=true
     sessions: list[dict[str, Any]] | None = None  # only when details=true

@@ -1,9 +1,4 @@
-"""Integration tests for HAProxy session-aware load balancing.
-
-Requires:
-- haproxy binary in PATH
-- A running FlareSolverr instance at FLARESOLVERR_URL (for end-to-end tests)
-"""
+"""Integration tests for owner-routed HAProxy session balancing."""
 
 import json
 import os
@@ -18,8 +13,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 import requests
-
-from flaresolverr.dtos import V1ResponseBase, STATUS_OK
 
 pytestmark = pytest.mark.integration
 
@@ -38,33 +31,29 @@ def _haproxy_available() -> bool:
         return False
 
 
+def _canonical(owner: str, fill: str = "0") -> str:
+    return f"{owner}.v1.{fill * 32}"
+
+
 class _EchoHandler(BaseHTTPRequestHandler):
-    """HTTP handler that echoes back the backend name and request headers."""
+    backend_id = "unknown"
 
-    backend_id: str = "unknown"
-
-    def log_message(self, format, *args):  # noqa
+    def log_message(self, fmt, *args):
         pass
 
-    def do_GET(self):  # noqa
+    def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        headers = {k: v for k, v in self.headers.items()}
-        body = json.dumps({"backend": self.backend_id, "headers": headers})
-        self.wfile.write(body.encode())
+        self.wfile.write(json.dumps({"backend": self.backend_id}).encode())
 
-    def do_POST(self):  # noqa
-        self.do_GET()
+    do_POST = do_GET
 
 
 class _EchoServer:
-    """Lightweight HTTP server used as a HAProxy backend."""
-
     def __init__(self, backend_id: str, port: int):
-        self.backend_id = backend_id
-        self.port = port
-        self.server = HTTPServer(("127.0.0.1", port), _create_handler(backend_id))
+        handler = type("Handler", (_EchoHandler,), {"backend_id": backend_id})
+        self.server = HTTPServer(("127.0.0.1", port), handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     def start(self):
@@ -75,477 +64,224 @@ class _EchoServer:
         self.server.server_close()
 
 
-def _create_handler(backend_id: str):
-    class Handler(_EchoHandler):
-        pass
-
-    Handler.backend_id = backend_id
-    return Handler
-
-
-class _AgentCheckHandler(socketserver.BaseRequestHandler):
-    """TCP handler that writes a fixed agent-check response line."""
-
-    response_line: str = "up 100%\n"
-
-    def handle(self) -> None:  # noqa
+class _AgentHandler(socketserver.BaseRequestHandler):
+    def handle(self):
         try:
-            self.request.sendall(self.response_line.encode())
-        except Exception:
-            pass
+            self.request.sendall(self.server.response_line.encode())  # type: ignore[attr-defined]
         finally:
+            self.request.close()
+
+
+class _AgentServer:
+    def __init__(self, response_line: str, port: int):
+        class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        self.server = Server(("127.0.0.1", port), _AgentHandler)
+        self.server.response_line = response_line  # type: ignore[attr-defined]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def set_state(self, response_line: str):
+        self.server.response_line = response_line  # type: ignore[attr-defined]
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class _HAProxyHarness:
+    def __init__(self, test: unittest.TestCase):
+        self.backend1 = _EchoServer("backend-1", _find_free_port())
+        self.backend2 = _EchoServer("backend-2", _find_free_port())
+        self.agent1 = _AgentServer("ready 100%\n", _find_free_port())
+        self.agent2 = _AgentServer("ready 100%\n", _find_free_port())
+        for item in (self.backend1, self.backend2, self.agent1, self.agent2):
+            item.start()
+        self.port = _find_free_port()
+        self.cfg = tempfile.NamedTemporaryFile(mode="w", suffix=".cfg", delete=False)  # noqa: SIM115
+        self.map_file = tempfile.NamedTemporaryFile(mode="w", suffix=".map", delete=False)  # noqa: SIM115
+        self.map_file.write("fs1 fs1\nfs2 fs2\n")
+        self.map_file.close()
+        self.proc = None
+
+    def config_text(self) -> str:
+        return f"""global
+    maxconn 4096
+
+defaults
+    mode http
+    timeout connect 1s
+    timeout client 5s
+    timeout server 5s
+    option httpchk GET /health
+    http-check expect status 200
+
+frontend fs
+    bind 127.0.0.1:{self.port}
+    acl has_id req.fhdr_cnt(X-FlareSolverr-Session) gt 0
+    acl one_id req.fhdr_cnt(X-FlareSolverr-Session) eq 1
+    acl valid_id req.fhdr(X-FlareSolverr-Session) -m reg ^[a-z0-9][a-z0-9-]{{0,23}}[.]v1[.][0-9a-f]{{32}}$
+    http-request deny deny_status 400 if has_id !one_id
+    http-request deny deny_status 400 if has_id !valid_id
+    http-request set-var(txn.fs_server) req.fhdr(X-FlareSolverr-Session),field(1,.),map_str({self.map_file.name}) if has_id
+    http-request deny deny_status 400 if has_id !{{ var(txn.fs_server) -m found }}
+    use_backend owned if has_id
+    default_backend placement
+
+backend placement
+    balance random
+    server fs1 127.0.0.1:{self.backend1.server.server_port} check weight 100 agent-check agent-port {self.agent1.server.server_address[1]} agent-inter 200
+    server fs2 127.0.0.1:{self.backend2.server.server_port} check weight 100 agent-check agent-port {self.agent2.server.server_address[1]} agent-inter 200
+
+backend owned
+    no option redispatch
+    retries 0
+    use-server %[var(txn.fs_server)] if {{ var(txn.fs_server) -m found }}
+    server fs1 127.0.0.1:{self.backend1.server.server_port} check weight 0
+    server fs2 127.0.0.1:{self.backend2.server.server_port} check weight 0
+"""
+
+    def start(self):
+        self.cfg.write(self.config_text())
+        self.cfg.close()
+        self.proc = subprocess.Popen(["haproxy", "-f", self.cfg.name, "-db"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        deadline = time.time() + 5
+        while time.time() < deadline:
             try:
-                self.request.close()
-            except Exception:
+                requests.get(f"http://127.0.0.1:{self.port}/", timeout=0.3)
+                return
+            except requests.RequestException:
+                time.sleep(0.1)
+        self.stop()
+        raise RuntimeError("HAProxy did not start")
+
+    def reload(self):
+        assert self.proc is not None
+        self.proc.terminate()
+        self.proc.wait(timeout=3)
+        self.start()
+
+    def stop(self):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        for item in (self.backend1, self.backend2, self.agent1, self.agent2):
+            item.stop()
+        for f in (self.cfg.name, self.map_file.name):
+            try:
+                os.unlink(f)
+            except FileNotFoundError:
                 pass
 
 
-class _ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    allow_reuse_address = True
-    daemon_threads = True
-
-
-class _AgentCheckServer:
-    """Mock HAProxy agent-check TCP server for integration tests."""
-
-    def __init__(self, response_line: str, port: int):
-        self.response_line = response_line
-        self.port = port
-
-        class Handler(_AgentCheckHandler):
-            pass
-
-        Handler.response_line = response_line
-        self.server = _ThreadedTCPServer(("127.0.0.1", port), Handler)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-
-    def start(self):
-        self.thread.start()
-
-    def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
-
-
-class TestHAProxyStickyRouting(unittest.TestCase):
-    """Verify that HAProxy routes consistently based on X-FlareSolverr-Session."""
-
+@pytest.mark.skipif(not _haproxy_available(), reason="haproxy binary not available")
+class TestHAProxyOwnerRouting(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not _haproxy_available():
-            raise unittest.SkipTest("haproxy binary not available")
-
-        cls.backend1 = _EchoServer("backend-1", _find_free_port())
-        cls.backend2 = _EchoServer("backend-2", _find_free_port())
-        cls.backend1.start()
-        cls.backend2.start()
-        cls.haproxy_port = _find_free_port()
-
-        cls.haproxy_cfg = tempfile.NamedTemporaryFile(mode="w", suffix=".cfg", delete=False)
-        cls.haproxy_cfg.write(
-            f"""global
-    maxconn 4096
-
-defaults
-    mode http
-    timeout connect 5s
-    timeout client 30s
-    timeout server 30s
-
-frontend flaresolverr_frontend
-    bind 127.0.0.1:{cls.haproxy_port}
-    default_backend flaresolverr_backend
-
-backend flaresolverr_backend
-    balance hdr(X-FlareSolverr-Session)
-    hash-type consistent
-    option httpchk GET /health
-    server fs1 127.0.0.1:{cls.backend1.port} check
-    server fs2 127.0.0.1:{cls.backend2.port} check
-"""
-        )
-        cls.haproxy_cfg.close()
-
-        cls.haproxy_proc = subprocess.Popen(
-            ["haproxy", "-f", cls.haproxy_cfg.name, "-db"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-
-        # wait for HAProxy to be ready
-        for _ in range(30):
-            try:
-                requests.get(f"http://127.0.0.1:{cls.haproxy_port}/", timeout=1)
-                break
-            except requests.exceptions.ConnectionError:
-                time.sleep(0.2)
-        else:
-            cls.tearDownClass()
-            raise RuntimeError("HAProxy did not start in time")
+        cls.harness = _HAProxyHarness(cls)
+        cls.harness.start()
 
     @classmethod
     def tearDownClass(cls):
-        if hasattr(cls, "haproxy_proc") and cls.haproxy_proc is not None:
-            cls.haproxy_proc.terminate()
-            try:
-                cls.haproxy_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                cls.haproxy_proc.kill()
-        if hasattr(cls, "backend1"):
-            cls.backend1.stop()
-        if hasattr(cls, "backend2"):
-            cls.backend2.stop()
-        if hasattr(cls, "haproxy_cfg"):
-            os.unlink(cls.haproxy_cfg.name)
+        cls.harness.stop()
 
-    def _get_backend(self, session_header: str | None = None) -> str:
-        url = f"http://127.0.0.1:{self.haproxy_port}/"
-        headers = {}
-        if session_header is not None:
-            headers["X-FlareSolverr-Session"] = session_header
-        res = requests.get(url, headers=headers, timeout=5)
+    def request(self, session=None):
+        headers = {"X-FlareSolverr-Session": session} if session else {}
+        return requests.get(f"http://127.0.0.1:{self.harness.port}/", headers=headers, timeout=3)
+
+    def backend(self, session=None):
+        res = self.request(session)
         self.assertEqual(res.status_code, 200)
         return res.json()["backend"]
 
-    def test_same_session_header_hits_same_backend(self):
-        """Requests with identical X-FlareSolverr-Session must be routed consistently."""
-        session_id = "sticky-session-abc"
-        backends = [self._get_backend(session_id) for _ in range(10)]
-        self.assertEqual(len(set(backends)), 1, f"Backends rotated: {backends}")
+    def test_owner_prefix_deterministically_selects_backend(self):
+        for _ in range(8):
+            self.assertEqual(self.backend(_canonical("fs1")), "backend-1")
+            self.assertEqual(self.backend(_canonical("fs2", "1")), "backend-2")
 
-    def test_different_session_headers_can_hit_different_backends(self):
-        """Different session IDs should be distributed (not all forced to one backend)."""
-        backends = [self._get_backend(f"session-{i}") for i in range(20)]
-        unique = set(backends)
-        self.assertGreaterEqual(
-            len(unique), 2,
-            f"All requests hit a single backend: {backends}"
-        )
+    def test_malformed_and_unknown_owner_are_rejected_at_proxy(self):
+        self.assertEqual(self.request("legacy").status_code, 400)
+        self.assertEqual(self.request(_canonical("unknown")).status_code, 400)
 
-    def test_request_without_session_header_is_routed(self):
-        """Requests without the session header should still reach a backend."""
-        backend = self._get_backend(None)
-        self.assertIn(backend, {"backend-1", "backend-2"})
+    def test_headerless_requests_use_placement_pool(self):
+        self.assertIn(self.backend(), {"backend-1", "backend-2"})
+
+    def test_reload_keeps_same_owner_decision(self):
+        first = self.backend(_canonical("fs1"))
+        self.harness.reload()
+        for _ in range(3):
+            self.assertEqual(self.backend(_canonical("fs1")), first)
+
+    def test_drained_owner_still_receives_existing_sessions_and_ready_recovers(self):
+        self.harness.agent1.set_state("drain\n")
+        time.sleep(0.8)
+        self.assertEqual(self.backend(_canonical("fs1")), "backend-1")
+        fresh = [self.backend() for _ in range(20)]
+        self.assertNotIn("backend-1", fresh)
+        self.harness.agent1.set_state("ready 100%\n")
+        time.sleep(0.8)
+        recovered = [self.backend() for _ in range(40)]
+        self.assertIn("backend-1", recovered)
 
 
 class TestHAProxyFlareSolverrEndToEnd(unittest.TestCase):
-    """Verify X-FlareSolverr-Session header works end-to-end through HAProxy."""
-
-    base_url: str | None = None
-    haproxy_port: int = 0
-    haproxy_cfg_path: str = ""
-    haproxy_proc: subprocess.Popen | None = None
-    haproxy_url: str = ""
-    _external_haproxy: bool = False
+    """Real-cluster flow when HAPROXY_URL is provided by Docker CI."""
 
     @classmethod
     def setUpClass(cls):
-        external_haproxy_url = os.environ.get("HAPROXY_URL")
-        if external_haproxy_url:
-            # Docker-based HAProxy mode (e.g., CI)
-            cls._external_haproxy = True
-            cls.haproxy_url = external_haproxy_url.rstrip("/")
-            try:
-                requests.get(f"{cls.haproxy_url}/health", timeout=10)
-            except requests.exceptions.ConnectionError:
-                raise unittest.SkipTest(
-                    f"HAProxy not reachable at {cls.haproxy_url} for end-to-end test"
-                )
-            return
-
-        # Local HAProxy mode
-        if not _haproxy_available():
-            raise unittest.SkipTest("haproxy binary not available")
-
-        cls.base_url = os.environ.get("FLARESOLVERR_URL", "http://localhost:8191")
-        # verify FlareSolverr is reachable
+        cls.base = os.environ.get("HAPROXY_URL", "").rstrip("/")
+        if not cls.base:
+            raise unittest.SkipTest("HAPROXY_URL not set")
         try:
-            requests.get(f"{cls.base_url}/health", timeout=5)
-        except requests.exceptions.ConnectionError:
-            raise unittest.SkipTest("FlareSolverr not reachable for HAProxy end-to-end test")
+            requests.get(f"{cls.base}/health", timeout=5)
+        except requests.RequestException:
+            raise unittest.SkipTest("HAProxy cluster not reachable")
 
-        parsed = requests.utils.urlparse(cls.base_url)
-        fs_host = parsed.hostname or "127.0.0.1"
-        fs_port = parsed.port or 8191
+    def _post(self, path, payload, session=None):
+        headers = {"X-FlareSolverr-Session": session} if session else {}
+        if session:
+            payload = dict(payload, session=session)
+        return requests.post(f"{self.base}{path}", json=payload, headers=headers, timeout=90)
 
-        cls.haproxy_port = _find_free_port()
-        cls.haproxy_cfg = tempfile.NamedTemporaryFile(mode="w", suffix=".cfg", delete=False)
-        cls.haproxy_cfg.write(
-            f"""global
-    maxconn 4096
+    def test_create_reuse_destroy_and_missing_session_404(self):
+        create = self._post("/v1/sessions/create", {})
+        self.assertEqual(create.status_code, 200, create.text)
+        body = create.json()
+        session_id = body.get("session")
+        self.assertRegex(session_id, r"^fs[12]\.v1\.[0-9a-f]{32}$")
+        self.assertTrue(body.get("sessionCreated"))
 
-defaults
-    mode http
-    timeout connect 5s
-    timeout client 60s
-    timeout server 120s
-
-frontend flaresolverr_frontend
-    bind 127.0.0.1:{cls.haproxy_port}
-    default_backend flaresolverr_backend
-
-backend flaresolverr_backend
-    balance hdr(X-FlareSolverr-Session)
-    hash-type consistent
-    option httpchk GET /health
-    http-check expect status 200
-    server fs1 {fs_host}:{fs_port} check
-"""
-        )
-        cls.haproxy_cfg.close()
-        cls.haproxy_cfg_path = cls.haproxy_cfg.name
-        cls.haproxy_url = f"http://127.0.0.1:{cls.haproxy_port}"
-
-        cls.haproxy_proc = subprocess.Popen(
-            ["haproxy", "-f", cls.haproxy_cfg_path, "-db"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-
-        # wait for HAProxy to be ready
-        for _ in range(30):
-            try:
-                requests.get(f"{cls.haproxy_url}/health", timeout=1)
-                break
-            except requests.exceptions.ConnectionError:
-                time.sleep(0.2)
-        else:
-            cls.tearDownClass()
-            raise RuntimeError("HAProxy did not start in time")
-
-    @classmethod
-    def tearDownClass(cls):
-        if not getattr(cls, "_external_haproxy", False):
-            if cls.haproxy_proc is not None:
-                cls.haproxy_proc.terminate()
-                try:
-                    cls.haproxy_proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    cls.haproxy_proc.kill()
-            if cls.haproxy_cfg_path and os.path.exists(cls.haproxy_cfg_path):
-                os.unlink(cls.haproxy_cfg_path)
-
-        # clean up any session we created
         try:
-            if cls.haproxy_url:
-                requests.post(
-                    f"{cls.haproxy_url}/v1",
-                    json={"cmd": "sessions.destroy", "session": "haproxy-test-session"},
-                    timeout=10,
-                )
-        except Exception:
-            pass
+            reuse = self._post(
+                "/v1/request/get",
+                {"cmd": "request.get", "url": "https://example.com", "maxTimeout": 30000},
+                session=session_id,
+            )
+            self.assertEqual(reuse.status_code, 200, reuse.text)
+            self.assertEqual(reuse.json().get("session"), session_id)
+        finally:
+            delete = requests.delete(
+                f"{self.base}/v1/sessions/{session_id}",
+                headers={"X-FlareSolverr-Session": session_id},
+                timeout=20,
+            )
+            self.assertEqual(delete.status_code, 200, delete.text)
 
-    def _post_v1(self, payload: dict, headers: dict | None = None) -> dict:
-        url = f"{self.haproxy_url}/v1"
-        res = requests.post(url, json=payload, headers=headers or {}, timeout=120)
-        self.assertEqual(res.status_code, 200)
-        return res.json()
-
-    def test_sessions_create_with_header(self):
-        """sessions.create should accept session ID via X-FlareSolverr-Session header."""
-        res = self._post_v1(
-            {"cmd": "sessions.create"},
-            headers={"X-FlareSolverr-Session": "haproxy-test-session"},
+        missing = self._post(
+            "/v1/request/get",
+            {"cmd": "request.get", "url": "https://example.com", "maxTimeout": 1000},
+            session=session_id,
         )
-        body = V1ResponseBase(res)
-        self.assertEqual(body.status, STATUS_OK)
-        self.assertEqual(body.session, "haproxy-test-session")
+        self.assertEqual(missing.status_code, 404)
+        self.assertIn("doesn't exist", missing.json().get("message", ""))
 
-    def test_request_get_reuses_session_from_header(self):
-        """request.get should reuse the session passed via X-FlareSolverr-Session header."""
-        # ensure session exists
-        create_res = self._post_v1(
-            {"cmd": "sessions.create"},
-            headers={"X-FlareSolverr-Session": "haproxy-test-session"},
-        )
-        self.assertEqual(create_res["status"], STATUS_OK)
-
-        # now make a request using only the header (no body session)
-        get_res = self._post_v1(
-            {"cmd": "request.get", "url": "https://www.google.com", "maxTimeout": 30000},
-            headers={"X-FlareSolverr-Session": "haproxy-test-session"},
-        )
-        body = V1ResponseBase(get_res)
-        self.assertEqual(body.status, STATUS_OK)
-        self.assertIn("Google", body.solution.response or "")
-
-    def test_body_session_takes_precedence_over_header(self):
-        """If both body session and header are present, body value wins."""
-        # create both sessions
-        self._post_v1(
-            {"cmd": "sessions.create", "session": "body-session"},
-            headers={"X-FlareSolverr-Session": "header-session"},
-        )
-        self._post_v1(
-            {"cmd": "sessions.create", "session": "header-session"},
-        )
-
-        get_res = self._post_v1(
-            {
-                "cmd": "request.get",
-                "url": "https://www.google.com",
-                "maxTimeout": 30000,
-                "session": "body-session",
-            },
-            headers={"X-FlareSolverr-Session": "header-session"},
-        )
-        body = V1ResponseBase(get_res)
-        self.assertEqual(body.status, STATUS_OK)
-        self.assertIn("Google", body.solution.response or "")
-
-        # cleanup the extra session
-        requests.post(
-            f"{self.haproxy_url}/v1",
-            json={"cmd": "sessions.destroy", "session": "body-session"},
-            timeout=10,
-        )
-
-
-class TestHAProxyWeightBasedRouting(unittest.TestCase):
-    """Verify HAProxy stick-table + agent-check weight-based routing."""
-
-    @classmethod
-    def setUpClass(cls):
-        if not _haproxy_available():
-            raise unittest.SkipTest("haproxy binary not available")
-
-        cls.backend1 = _EchoServer("backend-1", _find_free_port())
-        cls.backend2 = _EchoServer("backend-2", _find_free_port())
-        cls.agent1 = _AgentCheckServer("up 100%\n", _find_free_port())
-        cls.agent2 = _AgentCheckServer("up 10%\n", _find_free_port())
-        cls.backend1.start()
-        cls.backend2.start()
-        cls.agent1.start()
-        cls.agent2.start()
-        cls.haproxy_port = _find_free_port()
-
-        cls.stats_socket_path = tempfile.mktemp(suffix=".sock")
-
-        cls.haproxy_cfg = tempfile.NamedTemporaryFile(mode="w", suffix=".cfg", delete=False)
-        cls.haproxy_cfg.write(
-            f"""global
-    maxconn 4096
-    stats socket {cls.stats_socket_path} mode 600 level admin
-
-defaults
-    mode http
-    timeout connect 5s
-    timeout client 30s
-    timeout server 30s
-
-frontend flaresolverr_frontend
-    bind 127.0.0.1:{cls.haproxy_port}
-    default_backend flaresolverr_backend
-
-backend flaresolverr_backend
-    balance random
-    stick-table type string len 64 size 1m expire 6h
-    stick on req.hdr(X-FlareSolverr-Session)
-    option httpchk GET /health
-    http-check expect status 200
-    server fs1 127.0.0.1:{cls.backend1.port} check weight 100 agent-check agent-port {cls.agent1.port} agent-inter 200
-    server fs2 127.0.0.1:{cls.backend2.port} check weight 100 agent-check agent-port {cls.agent2.port} agent-inter 200
-"""
-        )
-        cls.haproxy_cfg.close()
-
-        cls.haproxy_proc = subprocess.Popen(
-            ["haproxy", "-f", cls.haproxy_cfg.name, "-db"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-
-        # wait for HAProxy to be ready
-        for _ in range(30):
-            try:
-                requests.get(f"http://127.0.0.1:{cls.haproxy_port}/", timeout=1)
-                break
-            except requests.exceptions.ConnectionError:
-                time.sleep(0.2)
-        else:
-            cls.tearDownClass()
-            raise RuntimeError("HAProxy did not start in time")
-
-        # Wait for the agent-checks to actually run and adjust each server's
-        # effective weight — right after startup both servers sit at their
-        # configured baseline weight (100) until the first agent-check reply
-        # lands, which would otherwise make new-session routing look ~50/50.
-        for _ in range(50):
-            weights = cls._server_weights()
-            if weights.get("fs1") == 100 and weights.get("fs2") not in (None, 100):
-                break
-            time.sleep(0.2)
-        else:
-            cls.tearDownClass()
-            raise RuntimeError(f"agent-check weights did not converge in time: {cls._server_weights()}")
-
-    @classmethod
-    def _server_weights(cls) -> dict[str, int]:
-        """Query the HAProxy stats socket for each server's current effective weight."""
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(2)
-            sock.connect(cls.stats_socket_path)
-            sock.sendall(b"show stat\n")
-            chunks = []
-            while True:
-                chunk = sock.recv(65536)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-        lines = b"".join(chunks).decode().splitlines()
-        header = lines[0].lstrip("# ").split(",")
-        weight_idx = header.index("weight")
-        svname_idx = header.index("svname")
-        weights = {}
-        for line in lines[1:]:
-            if not line:
-                continue
-            fields = line.split(",")
-            if fields[svname_idx] in ("fs1", "fs2"):
-                weights[fields[svname_idx]] = int(fields[weight_idx])
-        return weights
-
-    @classmethod
-    def tearDownClass(cls):
-        if hasattr(cls, "haproxy_proc") and cls.haproxy_proc is not None:
-            cls.haproxy_proc.terminate()
-            try:
-                cls.haproxy_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                cls.haproxy_proc.kill()
-        for attr in ("backend1", "backend2", "agent1", "agent2"):
-            if hasattr(cls, attr):
-                getattr(cls, attr).stop()
-        if hasattr(cls, "haproxy_cfg"):
-            os.unlink(cls.haproxy_cfg.name)
-
-    def _get_backend(self, session_header: str | None = None) -> str:
-        url = f"http://127.0.0.1:{self.haproxy_port}/"
-        headers = {}
-        if session_header is not None:
-            headers["X-FlareSolverr-Session"] = session_header
-        res = requests.get(url, headers=headers, timeout=5)
-        self.assertEqual(res.status_code, 200)
-        return res.json()["backend"]
-
-    def test_sticky_session_stays_on_same_backend(self):
-        """Once a session is pinned via stick table, all follow-up requests hit the same backend."""
-        session_id = "weight-sticky-session"
-        first = self._get_backend(session_id)
-        for _ in range(10):
-            self.assertEqual(self._get_backend(session_id), first)
-
-    def test_new_sessions_prefer_higher_weight_backend(self):
-        """New sessions should be distributed toward the backend with higher agent-check weight."""
-        backends = [self._get_backend(f"new-session-{i}") for i in range(200)]
-        count_b1 = backends.count("backend-1")
-        count_b2 = backends.count("backend-2")
-        # backend-1 reports up 100%, backend-2 reports up 10%
-        # with weight 100 each, effective weights are 100 vs 10
-        # so backend-1 should get the vast majority
-        self.assertGreater(
-            count_b1, count_b2,
-            f"Expected backend-1 (up 100%) to get more traffic than backend-2 (up 10%): "
-            f"b1={count_b1}, b2={count_b2}",
-        )
+    def test_legacy_id_is_rejected(self):
+        res = self._post("/v1/request/get", {"cmd": "request.get", "url": "https://example.com"}, session="legacy")
+        self.assertEqual(res.status_code, 400)

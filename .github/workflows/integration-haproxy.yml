@@ -32,6 +32,7 @@ jobs:
                 - "127.0.0.1:8191:8191"
               volumes:
                 - ./tests/integration/docker/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+                - ./tests/integration/docker/flaresolverr-owners.map:/usr/local/etc/haproxy/flaresolverr-owners.map:ro
               depends_on:
                 flaresolverr-1:
                   condition: service_healthy
@@ -42,6 +43,12 @@ jobs:
               image: flaresolverr:haproxy-test
               environment:
                 - LOG_LEVEL=info
+                - FLARESOLVERR_INSTANCE_ID=fs1
+                - FLARESOLVERR_REQUIRE_SESSION_HEADER=true
+                - AGENT_CHECK_HOST=0.0.0.0
+                - AGENT_CHECK_PORT=8085
+                - SESSION_MAX_COUNT=4
+                - MAX_PARALLEL_REQUESTS=4
               healthcheck:
                 test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8191/health').read()"]
                 interval: 5s
@@ -52,6 +59,12 @@ jobs:
               image: flaresolverr:haproxy-test
               environment:
                 - LOG_LEVEL=info
+                - FLARESOLVERR_INSTANCE_ID=fs2
+                - FLARESOLVERR_REQUIRE_SESSION_HEADER=true
+                - AGENT_CHECK_HOST=0.0.0.0
+                - AGENT_CHECK_PORT=8085
+                - SESSION_MAX_COUNT=4
+                - MAX_PARALLEL_REQUESTS=4
               healthcheck:
                 test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8191/health').read()"]
                 interval: 5s
@@ -96,7 +109,7 @@ jobs:
         env:
           HAPROXY_URL: http://127.0.0.1:8191
         run: |
-          uv run pytest -m integration tests/integration/test_haproxy.py::TestHAProxyFlareSolverrEndToEnd -vv
+          uv run pytest -m integration tests/integration/test_haproxy.py -vv
 
       - name: Dump logs on failure
         if: failure()

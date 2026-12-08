@@ -5,6 +5,7 @@ Tests that actually verify injection behaviour are skipped when
 JS_INJECTION_ENABLED is not set to true on the server.
 """
 
+import hashlib
 import os
 import unittest
 
@@ -16,6 +17,10 @@ from flaresolverr.dtos import V1ResponseBase, STATUS_OK, STATUS_ERROR
 import time
 
 pytestmark = pytest.mark.integration
+
+
+def _fs_sid(label: str) -> str:
+    return "local.v1." + hashlib.sha256(label.encode()).hexdigest()[:32]
 
 
 class TestJsInjection(unittest.TestCase):
@@ -214,14 +219,14 @@ class TestJsInjection(unittest.TestCase):
             self.skipTest("JS injection not enabled on this server.")
 
         # Create session
-        r1 = self._request({"cmd": "sessions.create", "session": "test_js_inject_session"})
+        r1 = self._request({"cmd": "sessions.create", "session": _fs_sid("test_js_inject_session")})
         self.assertEqual(r1.status_code, 200)
 
         # First request with injection
         r2 = self._request({
             "cmd": "request.get",
             "url": f"{self.httpbin_url}/html",
-            "session": "test_js_inject_session",
+            "session": _fs_sid("test_js_inject_session"),
             "scriptInject": [{"script": "window.__fs_sess = 'session-ok';", "point": "document_idle"}],
         })
         self.assertEqual(r2.status_code, 200)
@@ -229,7 +234,7 @@ class TestJsInjection(unittest.TestCase):
         # Verify via sessions.eval
         r3 = self._request({
             "cmd": "sessions.eval",
-            "session": "test_js_inject_session",
+            "session": _fs_sid("test_js_inject_session"),
             "script": "return window.__fs_sess",
         })
         self.assertEqual(r3.status_code, 200)

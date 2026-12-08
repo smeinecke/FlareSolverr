@@ -1,11 +1,10 @@
 """Unit tests for the FlareSolverr Python client library."""
 
+import inspect
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
-
-import inspect
 
 from flaresolverr.client import ActionQueue, FlareSolverrClient, FlareSolverrError
 from flaresolverr.client.models import (
@@ -18,10 +17,13 @@ from flaresolverr.client.models import (
     V1Response,
 )
 
+CANONICAL_SESSION_ID = "fs1.v1." + "0" * 32
+
 
 # ---------------------------------------------------------------------------
 # ActionQueue
 # ---------------------------------------------------------------------------
+
 
 class TestActionQueue:
     def test_empty_queue(self):
@@ -59,14 +61,7 @@ class TestActionQueue:
         assert result == [{"type": "clear_context"}]
 
     def test_chaining(self):
-        result = (
-            ActionQueue()
-            .wait(1)
-            .fill("//input[@id='u']", "user")
-            .click("//button")
-            .wait_for("//div[@id='ok']")
-            .build()
-        )
+        result = ActionQueue().wait(1).fill("//input[@id='u']", "user").click("//button").wait_for("//div[@id='ok']").build()
         assert len(result) == 4
         assert result[0]["type"] == "wait"
         assert result[1]["type"] == "fill"
@@ -103,6 +98,7 @@ class TestActionQueue:
 # Models
 # ---------------------------------------------------------------------------
 
+
 class TestAction:
     def test_fill_to_dict(self):
         a = Action(type="fill", selector="//input", value="hello")
@@ -127,9 +123,9 @@ class TestAction:
 
 class TestCookie:
     def test_required_fields_only(self):
-        c = Cookie(name="session", value="abc123")
+        c = Cookie(name="session", value=CANONICAL_SESSION_ID)
         assert c.name == "session"
-        assert c.value == "abc123"
+        assert c.value == CANONICAL_SESSION_ID
         assert c.domain == ""
         assert c.path == "/"
 
@@ -253,6 +249,7 @@ class TestIndexResponse:
 # FlareSolverrClient - _build_payload
 # ---------------------------------------------------------------------------
 
+
 class TestRequestManagerPayload:
     def setup_method(self):
         self.client = FlareSolverrClient("http://localhost:8191")
@@ -269,7 +266,7 @@ class TestRequestManagerPayload:
         assert p["postData"] == "a=1&b=2"
 
     def test_session_not_in_payload(self):
-        p = self._build_get_payload(session="my_session")
+        p = self._build_get_payload()
         assert "session" not in p
 
     def test_cookies_serialized(self):
@@ -339,6 +336,7 @@ class TestRequestManagerPayload:
 # FlareSolverrClient - HTTP layer (mocked)
 # ---------------------------------------------------------------------------
 
+
 class TestFlareSolverrClientHTTP:
     def _make_ok_response(self):
         mock_resp = MagicMock()
@@ -399,20 +397,19 @@ class TestFlareSolverrClientHTTP:
         mock_resp.json.return_value = {"status": "ok", "message": "The session has been removed."}
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.delete", return_value=mock_resp) as mock_delete:
-            client.sessions.destroy("session-id")
+            client.sessions.destroy(CANONICAL_SESSION_ID)
 
         headers = mock_delete.call_args[1]["headers"]
         assert headers["Authorization"] == "Bearer secret-token"
-        assert headers["X-FlareSolverr-Session"] == "session-id"
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
 
     def test_error_status_raises(self):
         client = FlareSolverrClient("http://localhost:8191")
         mock_resp = MagicMock()
         mock_resp.json.return_value = {"status": "error", "message": "Timeout after 60 seconds."}
         mock_resp.raise_for_status = MagicMock()
-        with patch("flaresolverr.client.client.requests.post", return_value=mock_resp):
-            with pytest.raises(FlareSolverrError) as exc_info:
-                client.request.get("https://example.com")
+        with patch("flaresolverr.client.client.requests.post", return_value=mock_resp), pytest.raises(FlareSolverrError) as exc_info:
+            client.request.get("https://example.com")
         assert "Timeout" in str(exc_info.value)
         assert exc_info.value.response is not None
 
@@ -421,9 +418,8 @@ class TestFlareSolverrClientHTTP:
         mock_resp = MagicMock()
         mock_resp.json.side_effect = ValueError("No JSON")
         mock_resp.raise_for_status.side_effect = requests.HTTPError("503")
-        with patch("flaresolverr.client.client.requests.post", return_value=mock_resp):
-            with pytest.raises(requests.HTTPError):
-                client.request.get("https://example.com")
+        with patch("flaresolverr.client.client.requests.post", return_value=mock_resp), pytest.raises(requests.HTTPError):
+            client.request.get("https://example.com")
 
     def test_health_endpoint(self):
         client = FlareSolverrClient("http://localhost:8191")
@@ -461,17 +457,17 @@ class TestFlareSolverrClientHTTP:
     def test_session_create_with_explicit_id(self):
         client = FlareSolverrClient("http://localhost:8191")
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"status": "ok", "message": "Session created.", "session": "abc123"}
+        mock_resp.json.return_value = {"status": "ok", "message": "Session created.", "session": CANONICAL_SESSION_ID}
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.post", return_value=mock_resp) as mock_post:
-            r = client.sessions.create("abc123")
-        assert r.session == "abc123"
+            r = client.sessions.create(CANONICAL_SESSION_ID)
+        assert r.session == CANONICAL_SESSION_ID
         headers = mock_post.call_args[1]["headers"]
-        assert headers["X-FlareSolverr-Session"] == "abc123"
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
         payload = mock_post.call_args[1]["json"]
-        assert "session" not in payload
+        assert payload["session"] == CANONICAL_SESSION_ID
 
-    def test_session_create_auto_generates_uuid(self):
+    def test_session_create_omits_id_for_server_placement(self):
         client = FlareSolverrClient("http://localhost:8191")
         mock_resp = MagicMock()
         mock_resp.json.return_value = {"status": "ok", "message": "Session created.", "session": "auto-id"}
@@ -480,65 +476,62 @@ class TestFlareSolverrClientHTTP:
             r = client.sessions.create()
         assert r.session == "auto-id"
         headers = mock_post.call_args[1]["headers"]
-        assert "X-FlareSolverr-Session" in headers
-        session_header = headers["X-FlareSolverr-Session"]
-        assert isinstance(session_header, str)
-        assert len(session_header) > 0
+        assert "X-FlareSolverr-Session" not in headers
         payload = mock_post.call_args[1]["json"]
         assert "session" not in payload
 
     def test_session_create_with_stealth(self):
         client = FlareSolverrClient("http://localhost:8191")
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"status": "ok", "message": "Session created.", "session": "abc123"}
+        mock_resp.json.return_value = {"status": "ok", "message": "Session created.", "session": CANONICAL_SESSION_ID}
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.post", return_value=mock_resp) as mock_post:
-            client.sessions.create("abc123", stealth=True)
+            client.sessions.create(CANONICAL_SESSION_ID, stealth=True)
         payload = mock_post.call_args[1]["json"]
         headers = mock_post.call_args[1]["headers"]
-        assert headers["X-FlareSolverr-Session"] == "abc123"
-        assert "session" not in payload
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
+        assert payload["session"] == CANONICAL_SESSION_ID
         assert payload["stealth"] is True
 
     def test_session_create_with_stealth_mode(self):
         client = FlareSolverrClient("http://localhost:8191")
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"status": "ok", "message": "Session created.", "session": "abc123"}
+        mock_resp.json.return_value = {"status": "ok", "message": "Session created.", "session": CANONICAL_SESSION_ID}
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.post", return_value=mock_resp) as mock_post:
-            client.sessions.create("abc123", stealth_mode="csp-safe")
+            client.sessions.create(CANONICAL_SESSION_ID, stealth_mode="csp-safe")
         payload = mock_post.call_args[1]["json"]
         headers = mock_post.call_args[1]["headers"]
-        assert headers["X-FlareSolverr-Session"] == "abc123"
-        assert "session" not in payload
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
+        assert payload["session"] == CANONICAL_SESSION_ID
         assert payload["stealthMode"] == "csp-safe"
 
     def test_session_create_with_user_agent(self):
         client = FlareSolverrClient("http://localhost:8191")
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"status": "ok", "message": "Session created.", "session": "abc123"}
+        mock_resp.json.return_value = {"status": "ok", "message": "Session created.", "session": CANONICAL_SESSION_ID}
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.post", return_value=mock_resp) as mock_post:
-            client.sessions.create("abc123", user_agent="Mozilla/5.0 Test UA")
+            client.sessions.create(CANONICAL_SESSION_ID, user_agent="Mozilla/5.0 Test UA")
         payload = mock_post.call_args[1]["json"]
         headers = mock_post.call_args[1]["headers"]
-        assert headers["X-FlareSolverr-Session"] == "abc123"
-        assert "session" not in payload
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
+        assert payload["session"] == CANONICAL_SESSION_ID
         assert payload["userAgent"] == "Mozilla/5.0 Test UA"
 
     def test_session_create_stealth(self):
         client = FlareSolverrClient("http://localhost:8191")
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"status": "ok", "message": "Session created.", "session": "s1"}
+        mock_resp.json.return_value = {"status": "ok", "message": "Session created.", "session": CANONICAL_SESSION_ID}
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.post", return_value=mock_resp) as mock_post:
-            client.sessions.create("s1", stealth=True, stealth_mode="csp-safe")
+            client.sessions.create(CANONICAL_SESSION_ID, stealth=True, stealth_mode="csp-safe")
         payload = mock_post.call_args[1]["json"]
         headers = mock_post.call_args[1]["headers"]
         assert payload["stealth"] is True
         assert payload["stealthMode"] == "csp-safe"
-        assert headers["X-FlareSolverr-Session"] == "s1"
-        assert "session" not in payload
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
+        assert payload["session"] == CANONICAL_SESSION_ID
 
     def test_session_destroy(self):
         client = FlareSolverrClient("http://localhost:8191")
@@ -546,11 +539,11 @@ class TestFlareSolverrClientHTTP:
         mock_resp.json.return_value = {"status": "ok", "message": "The session has been removed."}
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.delete", return_value=mock_resp) as mock_delete:
-            client.sessions.destroy("abc123")
+            client.sessions.destroy(CANONICAL_SESSION_ID)
         url = mock_delete.call_args[0][0]
         headers = mock_delete.call_args[1]["headers"]
-        assert "/v1/sessions/abc123" in url
-        assert headers["X-FlareSolverr-Session"] == "abc123"
+        assert "/v1/sessions/" + CANONICAL_SESSION_ID in url
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
 
     def test_session_clear(self):
         client = FlareSolverrClient("http://localhost:8191")
@@ -566,11 +559,11 @@ class TestFlareSolverrClientHTTP:
         }
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.post", return_value=mock_resp) as mock_post:
-            r = client.sessions.clear("abc123")
+            r = client.sessions.clear(CANONICAL_SESSION_ID)
         payload = mock_post.call_args[1]["json"]
         headers = mock_post.call_args[1]["headers"]
-        assert "session" not in payload
-        assert headers["X-FlareSolverr-Session"] == "abc123"
+        assert payload["session"] == CANONICAL_SESSION_ID
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
         assert r.solution.url == "about:blank"
 
     def test_session_list(self):
@@ -598,11 +591,11 @@ class TestFlareSolverrClientHTTP:
         }
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.post", return_value=mock_resp) as mock_post:
-            r = client.sessions.get("abc123")
+            r = client.sessions.get(CANONICAL_SESSION_ID)
         payload = mock_post.call_args[1]["json"]
         headers = mock_post.call_args[1]["headers"]
-        assert "session" not in payload
-        assert headers["X-FlareSolverr-Session"] == "abc123"
+        assert payload["session"] == CANONICAL_SESSION_ID
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
         assert r.solution.url == "https://example.com"
         assert r.solution.title == "Example"
 
@@ -616,11 +609,11 @@ class TestFlareSolverrClientHTTP:
         }
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.post", return_value=mock_resp) as mock_post:
-            r = client.sessions.eval("abc123", "return document.title")
+            r = client.sessions.eval(CANONICAL_SESSION_ID, "return document.title")
         payload = mock_post.call_args[1]["json"]
         headers = mock_post.call_args[1]["headers"]
-        assert "session" not in payload
-        assert headers["X-FlareSolverr-Session"] == "abc123"
+        assert payload["session"] == CANONICAL_SESSION_ID
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
         assert payload["script"] == "return document.title"
         assert r.solution.evalResult == "Test Title"
 
@@ -634,11 +627,11 @@ class TestFlareSolverrClientHTTP:
         }
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.post", return_value=mock_resp) as mock_post:
-            r = client.sessions.network("abc123")
+            r = client.sessions.network(CANONICAL_SESSION_ID)
         payload = mock_post.call_args[1]["json"]
         headers = mock_post.call_args[1]["headers"]
-        assert "session" not in payload
-        assert headers["X-FlareSolverr-Session"] == "abc123"
+        assert payload["session"] == CANONICAL_SESSION_ID
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
         assert len(r.solution.networkLogs) == 1
 
     def test_session_click(self):
@@ -651,11 +644,11 @@ class TestFlareSolverrClientHTTP:
         }
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.post", return_value=mock_resp) as mock_post:
-            r = client.sessions.click("abc123", "//button")
+            r = client.sessions.click(CANONICAL_SESSION_ID, "//button")
         payload = mock_post.call_args[1]["json"]
         headers = mock_post.call_args[1]["headers"]
-        assert "session" not in payload
-        assert headers["X-FlareSolverr-Session"] == "abc123"
+        assert payload["session"] == CANONICAL_SESSION_ID
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
         assert payload["selector"] == "//button"
         assert r.solution.url == "https://example.com"
 
@@ -670,11 +663,11 @@ class TestFlareSolverrClientHTTP:
         mock_resp.raise_for_status = MagicMock()
         actions = [{"type": "wait", "seconds": 1}]
         with patch("flaresolverr.client.client.requests.post", return_value=mock_resp) as mock_post:
-            r = client.sessions.action("abc123", actions)
+            r = client.sessions.action(CANONICAL_SESSION_ID, actions)
         payload = mock_post.call_args[1]["json"]
         headers = mock_post.call_args[1]["headers"]
-        assert "session" not in payload
-        assert headers["X-FlareSolverr-Session"] == "abc123"
+        assert payload["session"] == CANONICAL_SESSION_ID
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
         assert payload["actions"] == actions
         assert r.solution.url == "https://example.com"
 
@@ -684,15 +677,18 @@ class TestFlareSolverrClientHTTP:
         mock_resp.json.return_value = {
             "status": "ok",
             "message": "Screenshot captured successfully.",
-            "solution": {"screenshot": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "url": "https://example.com"},
+            "solution": {
+                "screenshot": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                "url": "https://example.com",
+            },
         }
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.post", return_value=mock_resp) as mock_post:
-            r = client.sessions.screenshot("abc123")
+            r = client.sessions.screenshot(CANONICAL_SESSION_ID)
         payload = mock_post.call_args[1]["json"]
         headers = mock_post.call_args[1]["headers"]
-        assert "session" not in payload
-        assert headers["X-FlareSolverr-Session"] == "abc123"
+        assert payload["session"] == CANONICAL_SESSION_ID
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
         assert r.solution.screenshot.startswith("iVBOR")
 
     def test_session_cdp(self):
@@ -705,11 +701,11 @@ class TestFlareSolverrClientHTTP:
         }
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.post", return_value=mock_resp) as mock_post:
-            r = client.sessions.cdp("abc123", {"cmd": "Page.addScriptToEvaluateOnNewDocument", "params": {"source": "console.log('hi')"}})
+            r = client.sessions.cdp(CANONICAL_SESSION_ID, {"cmd": "Page.addScriptToEvaluateOnNewDocument", "params": {"source": "console.log('hi')"}})
         payload = mock_post.call_args[1]["json"]
         headers = mock_post.call_args[1]["headers"]
-        assert "session" not in payload
-        assert headers["X-FlareSolverr-Session"] == "abc123"
+        assert payload["session"] == CANONICAL_SESSION_ID
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
         assert payload["cdp"] == {"cmd": "Page.addScriptToEvaluateOnNewDocument", "params": {"source": "console.log('hi')"}}
         assert r.solution.evalResult == {"result": {}}
 
@@ -723,10 +719,10 @@ class TestFlareSolverrClientHTTP:
         }
         mock_resp.raise_for_status = MagicMock()
         with patch("flaresolverr.client.client.requests.post", return_value=mock_resp) as mock_post:
-            r = client.sessions.cdp("abc123", {"cmd": "Runtime.enable"})
+            r = client.sessions.cdp(CANONICAL_SESSION_ID, {"cmd": "Runtime.enable"})
         payload = mock_post.call_args[1]["json"]
         headers = mock_post.call_args[1]["headers"]
-        assert "session" not in payload
-        assert headers["X-FlareSolverr-Session"] == "abc123"
+        assert payload["session"] == CANONICAL_SESSION_ID
+        assert headers["X-FlareSolverr-Session"] == CANONICAL_SESSION_ID
         assert payload["cdp"] == {"cmd": "Runtime.enable"}
         assert r.solution.evalResult == {}

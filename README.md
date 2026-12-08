@@ -118,9 +118,11 @@ The `GET /health` endpoint returns the service status along with runtime metrics
 | PROMETHEUS_PORT    | 8192                   | Listening port for Prometheus exporter. See the Prometheus section below.                                                                |
 | SESSION_MAX_RUNTIME | none                  | Maximum lifetime of a session in seconds. When set, sessions older than this are automatically destroyed. Overrides per-session `sessionMaxRuntime`. |
 | SESSION_IDLE_TIMEOUT | 900                 | Maximum idle time of a session in seconds (default: 15 minutes). Sessions idle longer than this are automatically destroyed. Overrides per-session `sessionIdleTimeout`. Always active. |
-| SESSION_MAX_COUNT    | none                  | Maximum number of concurrent sessions. When exceeded, oldest idle sessions are destroyed first. |
+| SESSION_MAX_COUNT    | none                  | Maximum number of concurrent persistent sessions. New session creation above this limit is rejected with HTTP 429. |
 | SESSION_AUTO_PARK    | false                 | Navigate persistent sessions to `about:blank` after each request so the solved page stops consuming resources while idle. |
 | MAX_PARALLEL_REQUESTS | none                  | Maximum number of parallel requests processed at the same time. When exceeded, new requests receive HTTP 429 so clients can retry later. |
+| FLARESOLVERR_INSTANCE_ID | local          | Stable lowercase owner identifier embedded in generated canonical session IDs. Must be unique for each independently addressable instance in a cluster. |
+| FLARESOLVERR_REQUIRE_SESSION_HEADER | false   | When true, session IDs supplied in a JSON body or DELETE path must also be sent identically in `X-FlareSolverr-Session`. Enable on clustered backends. |
 | AGENT_CHECK_PORT   | none                   | Port for the HAProxy agent-check TCP listener. When set, FlareSolverr starts a raw TCP socket that HAProxy can poll for load-state (`ready`/`drain`). The state reflects session saturation (`SESSION_MAX_COUNT`). |
 | AGENT_CHECK_HOST   | 127.0.0.1              | Bind address for the HAProxy agent-check TCP listener. Use `127.0.0.1` if HAProxy is co-located (host network). Use `0.0.0.0` if HAProxy reaches the container from the outside. |
 | XVFB_WIDTH         | profile width       | Width of the Xvfb virtual display in pixels. Only used in headless mode on Linux. Defaults to the resolved stealth profile width (1920 without a pinned seed in most pool draws).                                                       |
@@ -205,21 +207,17 @@ For detailed documentation, see [src/flaresolverr/client/README.md](./src/flares
 
 ## Clustering with HAProxy
 
-FlareSolverr sessions are stored in local memory, so when running multiple instances behind a load balancer you must ensure session affinity (sticky sessions). FlareSolverr accepts the session ID via the `X-FlareSolverr-Session` HTTP header in addition to the JSON body. This allows HAProxy (or any reverse proxy) to inspect incoming traffic and route requests to the correct backend without parsing the request body.
+FlareSolverr sessions are stored in local memory. Clustered deployments use canonical owner-encoded session IDs and deterministic HAProxy owner-map routing rather than stick tables. Clients create sessions without choosing an ID, use the canonical ID returned by the server, and send it identically in `X-FlareSolverr-Session` and the JSON body.
 
-Quick example with HAProxy:
+Key properties:
 
-```haproxy
-backend flaresolverr_backend
-    balance hdr(X-FlareSolverr-Session)
-    hash-type consistent
-    option httpchk GET /health
-    server fs1 10.0.0.11:8191 check
-    server fs2 10.0.0.12:8191 check
-    server fs3 10.0.0.13:8191 check
-```
+- new creates are placed according to agent-check capacity;
+- established sessions route directly to their owning backend;
+- wrong-owner or malformed requests fail explicitly instead of creating empty replacement browsers;
+- backend failure does not silently migrate browser state;
+- no stick-table expiry, peers or reload state is involved.
 
-For a full configuration including Docker Compose, client integration notes, and operational considerations, see [HAPROXY.md](./HAPROXY.md).
+See [HAPROXY.md](./HAPROXY.md) for the complete configuration and [HAPROXY-API-MIGRATION.md](./HAPROXY-API-MIGRATION.md) for client migration guidance.
 
 ## Related projects
 
