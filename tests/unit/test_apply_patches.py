@@ -1207,9 +1207,7 @@ def test_fingerprint_noise_getimage_data(fpn_tree):
     assert content.count("stealth_noise::NoisePixels(") == 2
     assert "bytesPerPixel() == 4" in content
     # early path: noise inserted before the early return
-    assert content.index("stealth_noise::NoisePixels(") < content.index(
-        "return image_data;"
-    )
+    assert content.index("stealth_noise::NoisePixels(") < content.index("return image_data;")
     assert '#include "third_party/blink/renderer/platform/stealth_noise.h"' in content
 
 
@@ -1313,11 +1311,7 @@ def test_input_coalescing_forwards_switch(fidelity_tree):
     assert '"stealth-input-coalescing",' in out
     # inserted between no-media-devices and input-fidelity: the adjacency no
     # downstream forwarding needle spans
-    assert (
-        out.index('"stealth-no-media-devices",')
-        < out.index('"stealth-input-coalescing",')
-        < out.index('"stealth-input-fidelity",')
-    )
+    assert out.index('"stealth-no-media-devices",') < out.index('"stealth-input-coalescing",') < out.index('"stealth-input-fidelity",')
 
 
 def test_input_coalescing_generates_header(fidelity_tree):
@@ -1338,7 +1332,7 @@ def test_input_coalescing_fabrication_injection(fidelity_tree):
     assert "fabricated_coalesced.push_back(e);" in out
     # the stock path still passes the original vector when disabled
     assert "*effective_coalesced" in out
-    assert '&coalesced_events' in out
+    assert "&coalesced_events" in out
     # include landed
     assert '#include "third_party/blink/renderer/platform/stealth_coalescing.h"' in out
 

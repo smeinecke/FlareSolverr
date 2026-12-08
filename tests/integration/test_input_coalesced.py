@@ -105,18 +105,22 @@ class _RawCdpBrowser:
     def __init__(self, extra_args=None):
         self.chrome = _chrome_exe()
         self.profile_dir = tempfile.mkdtemp()
-        args = [
-            self.chrome,
-            "--headless=new",
-            "--no-sandbox",
-            "--no-first-run",
-            "--disable-dev-shm-usage",
-            f"--user-data-dir={self.profile_dir}",
-            "--remote-debugging-port=0",
-            "--remote-allow-origins=*",
-        ] + list(extra_args or []) + [
-            "about:blank",
-        ]
+        args = (
+            [
+                self.chrome,
+                "--headless=new",
+                "--no-sandbox",
+                "--no-first-run",
+                "--disable-dev-shm-usage",
+                f"--user-data-dir={self.profile_dir}",
+                "--remote-debugging-port=0",
+                "--remote-allow-origins=*",
+            ]
+            + list(extra_args or [])
+            + [
+                "about:blank",
+            ]
+        )
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port_file = os.path.join(self.profile_dir, "DevToolsActivePort")
         debug_port = None
@@ -366,11 +370,9 @@ class TestInputCoalescingFabrication(unittest.TestCase):
     def _capture(self, browser, moves):
         with _ProbeServer() as server:
             browser.navigate(f"http://127.0.0.1:{server.port}/probe.html")
-            browser.eval_json("window.log = []; true")
+            browser.cmd("Runtime.evaluate", {"expression": "window.log = []"})
             for x, y in moves:
-                browser.cmd(
-                    "Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y}
-                )
+                browser.cmd("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
                 time.sleep(0.05)
             time.sleep(0.3)
             return browser.eval_json("JSON.stringify(window.log)")
@@ -387,7 +389,8 @@ class TestInputCoalescingFabrication(unittest.TestCase):
             count = e["coalescedCount"]
             self.assertIsNotNone(count)
             self.assertIn(
-                count, (3, 4, 5),
+                count,
+                (3, 4, 5),
                 f"batch count {count} outside the reference 3..5 shape",
             )
             entries = e["coalesced"]
@@ -400,7 +403,8 @@ class TestInputCoalescingFabrication(unittest.TestCase):
             # prior 16ms frame (100us timestamp clamping tolerated)
             for k in range(len(entries) - 1):
                 self.assertLessEqual(
-                    entries[k]["ts"], entries[k + 1]["ts"] + 1e-9,
+                    entries[k]["ts"],
+                    entries[k + 1]["ts"] + 1e-9,
                     "coalesced timestamps must ascend",
                 )
             for interior in entries[:-1]:
@@ -445,26 +449,22 @@ class TestInputCoalescingFabrication(unittest.TestCase):
                 logs.append(self._capture(browser, [(100, 100), (150, 140), (200, 180)]))
             finally:
                 browser.close()
+
         def shape(log):
-            return [
-                (e["coalescedCount"], [(c["x"], c["y"]) for c in (e["coalesced"] or [])])
-                for e in log if e["type"] == "pointermove"
-            ]
+            return [(e["coalescedCount"], [(c["x"], c["y"]) for c in (e["coalesced"] or [])]) for e in log if e["type"] == "pointermove"]
+
         self.assertEqual(shape(logs[0]), shape(logs[1]), "same-seed replay must be byte-identical")
 
     def test_cross_seed_varies(self):
         shapes = []
         for seed in ("12345", "54321"):
-            browser = _RawCdpBrowser(
-                extra_args=["--stealth-input-coalescing", f"--stealth-profile-seed={seed}"]
-            )
+            browser = _RawCdpBrowser(extra_args=["--stealth-input-coalescing", f"--stealth-profile-seed={seed}"])
             try:
                 log = self._capture(browser, [(100, 100), (150, 140), (200, 180), (250, 220), (300, 260)])
             finally:
                 browser.close()
             shapes.append(
-                [(e["coalescedCount"], [(round(c["x"], 4), round(c["y"], 4)) for c in (e["coalesced"] or [])])
-                 for e in log if e["type"] == "pointermove"]
+                [(e["coalescedCount"], [(round(c["x"], 4), round(c["y"], 4)) for c in (e["coalesced"] or [])]) for e in log if e["type"] == "pointermove"]
             )
         self.assertNotEqual(shapes[0], shapes[1], "distinct seeds must not collapse to identical batches")
 

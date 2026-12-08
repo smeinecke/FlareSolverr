@@ -545,6 +545,50 @@ def _limit_cpu_affinity(cores: int = 16) -> None:
         pass
 
 
+def _input_stack_switches() -> list[str]:
+    """Input-stack switch selection (Patches 15/16/22).
+
+    Extracted from the launch-args builder both for readability and to keep
+    that function under the xenon complexity budget.
+
+    Patch 15 is default-on: it reshapes CDP input-event timestamps toward
+    OS-level input shapes. Stock CDP input arrives with machine-precision
+    aging that behavioral collectors classify from a handful of events.
+    STEALTH_INPUT_TIMING=0 ablates (mirrors the reference binary's levers);
+    STEALTH_OMIT_FLAGS is the secondary kill switch. Manifest-gated so older
+    binaries deploy safely.
+
+    Patch 16 is default-on for the same reasons: input construction fidelity
+    fixes (mouse pressure NaN, DOM code synthesis, renderer kFromDebugger
+    strip). These reproduce shapes real hardware always produces - stock
+    CDP's exact-zero pressure and empty key codes are shapes real hardware
+    never produces. STEALTH_INPUT_FIDELITY=0 ablates.
+
+    Patch 22 is opt-in experimental (issue #195 Layer 3): fabricated
+    coalesced-event batches are injected into pages and therefore the
+    riskiest input surface - a construction bug breaks application behavior
+    in ways readback noise never could. Stock CDP input yields
+    getCoalescedEvents().length == 1 on every move while real hardware at
+    125-1000Hz polling always coalesces several per frame, so the singleton
+    batch is a hard automation signal; the reference binary fabricates
+    batches natively. STEALTH_INPUT_COALESCING=1 enables; unset/off leaves
+    the stock singleton shape. Requires the master profile seed (batch
+    derivation is seed-keyed); without one the renderer keeps fabrication
+    off on its own.
+    """
+    switches = []
+    timing_env = os.environ.get("STEALTH_INPUT_TIMING", "").strip().lower()
+    if timing_env not in ("0", "false", "off") and _custom_chromium_has_patch("input-timing"):
+        switches.append("--stealth-input-timing")
+    fidelity_env = os.environ.get("STEALTH_INPUT_FIDELITY", "").strip().lower()
+    if fidelity_env not in ("0", "false", "off") and _custom_chromium_has_patch("input-fidelity"):
+        switches.append("--stealth-input-fidelity")
+    coalescing_env = os.environ.get("STEALTH_INPUT_COALESCING", "").strip().lower()
+    if coalescing_env in ("1", "true", "on") and _custom_chromium_has_patch("input-coalescing"):
+        switches.append("--stealth-input-coalescing")
+    return switches
+
+
 def _custom_chromium_launch_args(
     effective_stealth_mode: str,
     profile: StealthProfile | None = None,
@@ -602,39 +646,7 @@ def _custom_chromium_launch_args(
         ]
         if native_ua_active:
             stealth_switches.append("--stealth-native-ua")
-        # Patch 15 is default-on: it reshapes CDP input-event timestamps
-        # toward OS-level input shapes. Stock CDP input arrives with
-        # machine-precision aging that behavioral collectors classify from a
-        # handful of events. STEALTH_INPUT_TIMING=0 ablates (mirrors the
-        # reference binary's levers); STEALTH_OMIT_FLAGS is the secondary
-        # kill switch. Manifest-gated so older binaries deploy safely.
-        timing_env = os.environ.get("STEALTH_INPUT_TIMING", "").strip().lower()
-        if timing_env not in ("0", "false", "off") and _custom_chromium_has_patch("input-timing"):
-            stealth_switches.append("--stealth-input-timing")
-        # Patch 16 is default-on for the same reasons as Patch 15: input
-        # construction fidelity fixes (mouse pressure NaN, DOM code
-        # synthesis, renderer kFromDebugger strip). These reproduce shapes
-        # real hardware always produces - stock CDP's exact-zero pressure and
-        # empty key codes are shapes real hardware never produces.
-        # STEALTH_INPUT_FIDELITY=0 ablates; STEALTH_OMIT_FLAGS secondary.
-        fidelity_env = os.environ.get("STEALTH_INPUT_FIDELITY", "").strip().lower()
-        if fidelity_env not in ("0", "false", "off") and _custom_chromium_has_patch("input-fidelity"):
-            stealth_switches.append("--stealth-input-fidelity")
-        # Patch 22 is opt-in experimental (issue #195 Layer 3): fabricated
-        # coalesced-event batches are injected into pages and therefore the
-        # riskiest input surface - a construction bug breaks application
-        # behavior in ways readback noise never could. Stock CDP input
-        # yields getCoalescedEvents().length == 1 on every move while real
-        # hardware at 125-1000Hz polling always coalesces several per frame,
-        # so the singleton batch is a hard automation signal; the reference
-        # binary fabricates batches natively. STEALTH_INPUT_COALESCING=1
-        # enables; unset/off leaves the stock singleton shape.
-        # STEALTH_OMIT_FLAGS works as a secondary kill switch. Requires the
-        # master profile seed (batch derivation is seed-keyed); without one
-        # the renderer keeps fabrication off on its own.
-        coalescing_env = os.environ.get("STEALTH_INPUT_COALESCING", "").strip().lower()
-        if coalescing_env in ("1", "true", "on") and _custom_chromium_has_patch("input-coalescing"):
-            stealth_switches.append("--stealth-input-coalescing")
+        stealth_switches.extend(_input_stack_switches())
         # Patch 17 is opt-in experimental like the input patches. The value
         # is parameterized: a positive integer is passed through as MiB,
         # "1"/"true" passes the bare switch so the binary applies its

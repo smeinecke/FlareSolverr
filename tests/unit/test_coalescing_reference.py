@@ -93,9 +93,7 @@ class TestFabricate:
                 count = len(entries) + 1
                 # entries are oldest-first: i=0 is furthest back, so
                 # back_us descends in fabrication order
-                expected_backs = [
-                    16000 - int(((i + 1) / count) * 16000.0) for i in range(count - 1)
-                ]
+                expected_backs = [16000 - int(((i + 1) / count) * 16000.0) for i in range(count - 1)]
                 assert [e["back_us"] for e in entries] == expected_backs
 
     def test_widget_offset_preserved(self):
