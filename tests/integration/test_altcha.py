@@ -113,7 +113,7 @@ class TestAltcha(unittest.TestCase):
     def test_widget_auto_solved_and_payload_verifies(self):
         """Checkbox widget is clicked and the payload verifies server-side."""
         with _Harness() as harness:
-            session = f"altcha-it-{uuid.uuid4().hex[:8]}"
+            session = f"local.v1.{uuid.uuid4().hex}"
             try:
                 data = self._post_v1({"cmd": "sessions.create", "session": session})
                 self.assertEqual(data.get("status"), "ok")
@@ -151,7 +151,7 @@ class TestAltcha(unittest.TestCase):
 
     def test_no_false_positive_on_plain_page(self):
         """A page without the widget reports no challenge."""
-        session = f"altcha-neg-{uuid.uuid4().hex[:8]}"
+        session = f"local.v1.{uuid.uuid4().hex}"
         try:
             data = self._post_v1({"cmd": "sessions.create", "session": session})
             self.assertEqual(data.get("status"), "ok")

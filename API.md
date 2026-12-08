@@ -55,7 +55,7 @@ Replace `POST /v1` with `POST /v1/<group>/<command>`. The URL path is mapped to 
 ```bash
 curl -L -X POST 'http://localhost:8191/v1/sessions/create' \
   -H 'Content-Type: application/json' \
-  -d '{"session": "my-session-id"}'
+  -d '{"session": "local.v1.00000000000000000000000000000000"}'
 ```
 
 **Example: Sending a request via URL path**
@@ -65,7 +65,7 @@ curl -L -X POST 'http://localhost:8191/v1/request/get' \
   -H 'Content-Type: application/json' \
   -d '{
     "url": "https://example.com",
-    "session": "my-session-id",
+    "session": "local.v1.00000000000000000000000000000000",
     "maxTimeout": 60000
   }'
 ```
@@ -187,13 +187,13 @@ curl 'http://localhost:8191/health?details=true'
     {
       "cmd": "request.get",
       "url": "https://example.com",
-      "sessionId": "my-session",
+      "sessionId": "local.v1.00000000000000000000000000000000",
       "runtimeMs": 2345
     }
   ],
   "sessions": [
     {
-      "sessionId": "my-session",
+      "sessionId": "local.v1.00000000000000000000000000000000",
       "lifetimeSeconds": 120,
       "idleTimeSeconds": 5,
       "requestCount": 3,
@@ -337,7 +337,7 @@ Example:
 ```json
 {
   "cmd": "sessions.action",
-  "session": "my-session",
+  "session": "local.v1.00000000000000000000000000000000",
   "actions": [
     {"type": "wait", "seconds": 2},
     {"type": "click", "selector": "//button[contains(.,'Verify')]"},
@@ -368,7 +368,7 @@ Example:
 ```json
 {
   "cmd": "sessions.cdp",
-  "session": "my-session",
+  "session": "local.v1.00000000000000000000000000000000",
   "cdp": {
     "cmd": "Page.addScriptToEvaluateOnNewDocument",
     "params": {
@@ -397,7 +397,7 @@ Example:
 ```json
 {
   "cmd": "sessions.fetch",
-  "session": "my-session",
+  "session": "local.v1.00000000000000000000000000000000",
   "url": "/api",
   "method": "POST",
   "headers": {"Content-Type": "application/x-www-form-urlencoded"},
@@ -462,7 +462,7 @@ This works like `request.get`, with the addition of the `postData` / `postDataRa
 > ```json
 > {
 >   "cmd": "request.get",
->   "session": "my-session",
+>   "session": "local.v1.00000000000000000000000000000000",
 >   "url": "https://example.com",
 >   "proxy": {"url": "http://proxy-pool:8080"}
 > }
@@ -473,7 +473,7 @@ This works like `request.get`, with the addition of the `postData` / `postDataRa
 > ```json
 > {
 >   "cmd": "request.get",
->   "session": "my-session",
+>   "session": "local.v1.00000000000000000000000000000000",
 >   "url": "https://example.com",
 >   "proxy": {"url": "http://another-proxy:8080"}
 > }
