@@ -90,6 +90,10 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         xvfb \
         dumb-init \
         xauth \
+        fonts-liberation2 \
+        fonts-crosextra-carlito \
+        fonts-crosextra-caladea \
+    && apt-get purge -y fonts-dejavu-core fonts-dejavu-mono \
     && rm -f /libgl1-mesa-dri.deb /adwaita-icon-theme.deb \
     && rm -f /usr/lib/*-linux-gnu/libmfxhw* \
     && rm -f /usr/lib/*-linux-gnu/mfx/* \
@@ -97,6 +101,15 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     && mkdir -p /config "/app/.config/chromium/Crash Reports/pending" \
     && cp /usr/bin/chromedriver /app/chromedriver \
     && chown -R flaresolverr:flaresolverr /config /app
+
+# Windows font coherence (issue #239): the browser claims a Windows desktop
+# identity, so font resolution must produce Windows-plausible metrics. The
+# config maps Windows core-font names to their metric-compatible libre clones
+# (installed above) and resolves generics to the same set. DejaVu is purged
+# above - it exists on essentially no real Windows installation and its
+# presence is a Linux tell. Mirrors chromium-patches/Dockerfile.runtime.
+COPY chromium-patches/fonts-windows-coherence.conf /etc/fonts/conf.d/99-windows-coherence.conf
+RUN fc-cache -f >/dev/null 2>&1 || true
 
 # Conditionally install custom Chromium binaries at build time.
 # For amd64/arm64 the custom-chrome stage contains /opt/chromium-dist with
