@@ -22,6 +22,7 @@ from selenium.webdriver.common.by import By
 from flaresolverr import sessions, utils
 from flaresolverr.backends.browser_context import BrowserContext, get_browser_context
 from flaresolverr.captcha_solvers import SOLVER_MANAGER, get_available_solvers, get_config_captcha_solver
+from flaresolverr.download_capture import BrowserDownloadCapture, CapturedDownload, encode_captured_download, remember_user_download_behavior
 from flaresolverr.dtos import (
     STATUS_ERROR,
     STATUS_OK,
@@ -347,9 +348,13 @@ def controller_v1_endpoint(req: V1RequestBase) -> V1ResponseBase:
         res.endTimestamp = int(time.time() * 1000)
         res.version = utils.get_flaresolverr_version()
         debug_res = utils.object_to_dict(res)
-        if debug_res.get("solution", {}).get("response"):
-            html = debug_res["solution"]["response"]
-            debug_res["solution"]["response"] = html[:500] + ("..." if len(html) > 500 else "")
+        solution_debug = debug_res.get("solution", {})
+        if solution_debug.get("response"):
+            if solution_debug.get("downloadFilename"):
+                solution_debug["response"] = f"<captured download {solution_debug['downloadFilename']!r} omitted>"
+            else:
+                html = solution_debug["response"]
+                solution_debug["response"] = html[:500] + ("..." if len(html) > 500 else "")
         logger.debug(f"Response => POST /v1 body: {debug_res}")
         logger.info(f"Response in {(res.endTimestamp - res.startTimestamp) / 1000} s")
         return res
@@ -433,6 +438,21 @@ def _safe_driver_call(callable_, default):
         return callable_()
     except Exception:  # noqa: BLE001
         return default
+
+
+def _apply_captured_download_result(result: ChallengeResolutionResultT, captured: CapturedDownload) -> None:
+    """Apply the honest-minimal saved-file response contract."""
+    content, is_binary, headers = encode_captured_download(captured)
+    result.response = content
+    result.isBinary = is_binary
+    result.headers = headers
+    result.downloadFilename = captured.filename
+    result.status = None
+
+
+def _session_capture_deadline(req: V1RequestBase, operation_started: float) -> float:
+    timeout_ms = int(req.maxTimeout) if req.maxTimeout is not None else 60000
+    return operation_started + timeout_ms / 1000
 
 
 def _cmd_request_get(req: V1RequestBase) -> V1ResponseBase:
@@ -625,22 +645,37 @@ def _cmd_sessions_click(req: V1RequestBase) -> V1ResponseBase:
 
     session = _get_session_locked(session_id)
     try:
+        operation_started = time.monotonic()
+        operation_deadline = _session_capture_deadline(req, operation_started)
         driver = get_browser_context(session.driver)
         logger.debug(f"sessions.click (session_id={session_id}, selector={selector})")
 
+        download_capture = BrowserDownloadCapture(driver) if req.download else None
+        captured_download = None
         try:
-            element = driver.find_element(By.XPATH, selector)
-            if not element.is_displayed():
-                raise RuntimeError("Element is not displayed.")
-            if element.get_attribute("disabled"):
-                raise RuntimeError("Element is disabled.")
-            _human_like_click(driver, element)
-        except Exception as e:  # noqa: BLE001
-            raise RuntimeError(f"Error clicking element: {e}")
+            if download_capture is not None:
+                download_capture.arm()
+            try:
+                element = driver.find_element(By.XPATH, selector)
+                if not element.is_displayed():
+                    raise RuntimeError("Element is not displayed.")
+                if element.get_attribute("disabled"):
+                    raise RuntimeError("Element is disabled.")
+                _human_like_click(driver, element)
+            except Exception as e:  # noqa: BLE001
+                raise RuntimeError(f"Error clicking element: {e}")
+
+            if download_capture is not None:
+                captured_download = download_capture.collect(operation_deadline)
+        finally:
+            if download_capture is not None:
+                download_capture.close()
 
         result = ChallengeResolutionResultT({})
         result.url = driver.current_url
         result.cookies = _safe_driver_call(driver.get_cookies, [])
+        if captured_download is not None:
+            _apply_captured_download_result(result, captured_download)
 
         res = V1ResponseBase({})
         res.status = STATUS_OK
@@ -661,13 +696,26 @@ def _cmd_sessions_action(req: V1RequestBase) -> V1ResponseBase:
 
     session = _get_session_locked(session_id)
     try:
+        operation_started = time.monotonic()
+        operation_deadline = _session_capture_deadline(req, operation_started)
         driver = get_browser_context(session.driver)
         logger.debug(f"sessions.action (session_id={session_id}, actions={len(actions)})")
 
+        download_capture = BrowserDownloadCapture(driver) if req.download else None
+        captured_download = None
         try:
-            action_results = _execute_actions(driver, actions)
-        except Exception as e:  # noqa: BLE001
-            raise RuntimeError(f"Error executing actions: {e}")
+            if download_capture is not None:
+                download_capture.arm()
+            try:
+                action_results = _execute_actions(driver, actions)
+            except Exception as e:  # noqa: BLE001
+                raise RuntimeError(f"Error executing actions: {e}")
+
+            if download_capture is not None:
+                captured_download = download_capture.collect(operation_deadline)
+        finally:
+            if download_capture is not None:
+                download_capture.close()
 
         result = ChallengeResolutionResultT({})
         result.url = driver.current_url
@@ -676,6 +724,8 @@ def _cmd_sessions_action(req: V1RequestBase) -> V1ResponseBase:
         eval_values = [r for r in action_results if r is not None]
         if eval_values:
             result.evalResult = eval_values if len(eval_values) > 1 else eval_values[0]
+        if captured_download is not None:
+            _apply_captured_download_result(result, captured_download)
 
         res = V1ResponseBase({})
         res.status = STATUS_OK
@@ -820,6 +870,7 @@ def _cmd_sessions_cdp(req: V1RequestBase) -> V1ResponseBase:
 
         try:
             cdp_result = driver.execute_cdp_cmd(cdp_cmd, cdp_params)
+            remember_user_download_behavior(driver, cdp_cmd, cdp_params)
         except Exception as e:  # noqa: BLE001
             raise RuntimeError(f"Error executing CDP command: {e}")
 
@@ -1024,6 +1075,7 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
     driver = None
     session = None
     lock_acquired = False
+    download_capture = None
     req_stealth_mode = _resolve_request_stealth_mode(req)
     try:
         if req.session:
@@ -1038,7 +1090,10 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
             enabled_services = list(sessions.DEFAULT_ENABLED_SERVICES)
         if req.waitInSeconds and req.waitInSeconds > 0 and req.waitInSeconds >= timeout * 0.8:
             logger.warning(f"waitInSeconds ({req.waitInSeconds}s) is close to maxTimeout ({timeout}s); the request may time out before the wait completes.")
-        challenge_result = func_timeout(timeout, _evil_logic, (req, driver, method, enabled_services))
+        operation_deadline = time.monotonic() + timeout
+        if req.download and not req.returnOnlyCookies:
+            download_capture = BrowserDownloadCapture(driver)
+        challenge_result = func_timeout(timeout, _evil_logic, (req, driver, method, enabled_services, download_capture, operation_deadline))
         if session is not None:
             session.request_count += 1
             session.touch()
@@ -1060,6 +1115,13 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
             raise ChallengeError(msg, details=details) from e
         raise RuntimeError(msg) from e
     finally:
+        # Give the worker a brief chance to restore the browser download
+        # override before parking/quitting can race that restoration. The
+        # per-driver capture lock remains the hard synchronization boundary if
+        # an expired worker needs longer.
+        if download_capture is not None:
+            download_capture.wait_closed(0.5)
+            download_capture.invalidate()
         # Park the session on about:blank so the solved page stops consuming
         # resources while idle. Done before releasing the lock so no other
         # request can pick the session up mid-navigation.
@@ -1078,6 +1140,8 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
                 logger.debug("A used instance of webdriver has been destroyed")
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"Failed to quit webdriver: {e}")
+            if download_capture is not None:
+                download_capture.cleanup_after_driver_teardown()
             # Clean up any leaked temp dirs (e.g. if get_webdriver failed
             # after creating the proxy extension temp dir)
             utils._cleanup_orphaned_temp_dirs()
@@ -1590,6 +1654,8 @@ def _build_challenge_result(
     driver: BrowserContext,
     turnstile_token: str | None,
     doc_evidence: dict[str, Any] | None = None,
+    download_capture: BrowserDownloadCapture | None = None,
+    operation_deadline: float | None = None,
 ) -> ChallengeResolutionResultT:
     challenge_res = ChallengeResolutionResultT({})
     challenge_res.turnstile_token = turnstile_token
@@ -1620,6 +1686,7 @@ def _build_challenge_result(
     # Actions and waits run BEFORE capturing the final URL/status/body so a
     # navigation triggered by an action (or during waitInSeconds) is reflected
     # consistently across all result fields.
+    captured_download = None
     if not req.returnOnlyCookies:
         if req.actions:
             action_results = _execute_actions(driver, req.actions)
@@ -1630,6 +1697,12 @@ def _build_challenge_result(
         if req.waitInSeconds and req.waitInSeconds > 0:
             logger.info("Waiting " + str(req.waitInSeconds) + " seconds before returning the response...")
             time.sleep(req.waitInSeconds)
+
+        if req.download and download_capture is not None:
+            if operation_deadline is None:
+                timeout_ms = int(req.maxTimeout) if req.maxTimeout is not None else 60000
+                operation_deadline = time.monotonic() + timeout_ms / 1000
+            captured_download = download_capture.collect(operation_deadline)
 
     logger.debug("_build_challenge_result: reading current_url")
     challenge_res.url = utils.retry_driver_read(lambda: driver.current_url)
@@ -1663,12 +1736,16 @@ def _build_challenge_result(
         challenge_res.headers = dict(doc_headers)
 
         if req.download:
-            logger.debug("_build_challenge_result: reading download content")
-            content, is_binary, download_headers = _get_download_content(driver, challenge_res.url)
-            challenge_res.response = content
-            challenge_res.isBinary = is_binary
-            if download_headers:
-                challenge_res.headers = download_headers
+            if captured_download is not None:
+                logger.debug("_build_challenge_result: using captured browser download %r", captured_download.filename)
+                _apply_captured_download_result(challenge_res, captured_download)
+            else:
+                logger.debug("_build_challenge_result: reading download content")
+                content, is_binary, download_headers = _get_download_content(driver, challenge_res.url)
+                challenge_res.response = content
+                challenge_res.isBinary = is_binary
+                if download_headers:
+                    challenge_res.headers = download_headers
         elif isinstance(raw_post, dict) and raw_post.get("body") is not None:
             # An empty string body is legitimate (e.g. 204) — `is not None`
             # keeps it instead of falling back to page_source.
@@ -1828,7 +1905,14 @@ def _apply_js_injection(req: V1RequestBase, driver: BrowserContext, point: str) 
     return identifiers
 
 
-def _evil_logic(req: V1RequestBase, driver: BrowserContext, method: str, enabled_services: list[str]) -> ChallengeResolutionT:
+def _evil_logic(
+    req: V1RequestBase,
+    driver: BrowserContext,
+    method: str,
+    enabled_services: list[str],
+    download_capture: BrowserDownloadCapture | None = None,
+    operation_deadline: float | None = None,
+) -> ChallengeResolutionT:
     if req.url is None:
         raise RuntimeError("Request parameter 'url' is mandatory in request commands.")
     target_url = req.url
@@ -1855,6 +1939,8 @@ def _evil_logic(req: V1RequestBase, driver: BrowserContext, method: str, enabled
         # We first load the origin to establish cookie domain scope, then set
         # cookies and perform the actual navigation.
         _set_request_cookies(req, driver, target_url)
+        if download_capture is not None:
+            download_capture.arm()
         turnstile_token = _navigate_request(req, driver, method, target_url)
 
         # wait for the page
@@ -1913,12 +1999,25 @@ def _evil_logic(req: V1RequestBase, driver: BrowserContext, method: str, enabled
 
         _apply_js_injection(req, driver, "document_idle")
         logger.debug("_evil_logic: building challenge result")
-        res.result = _build_challenge_result(req, driver, turnstile_token)
+        if download_capture is None and operation_deadline is None:
+            res.result = _build_challenge_result(req, driver, turnstile_token)
+        else:
+            res.result = _build_challenge_result(
+                req,
+                driver,
+                turnstile_token,
+                download_capture=download_capture,
+                operation_deadline=operation_deadline,
+            )
         logger.debug("_evil_logic: challenge result built successfully")
         return res
     finally:
-        if injected_ids:
-            _remove_js_injection(driver, injected_ids)
+        try:
+            if injected_ids:
+                _remove_js_injection(driver, injected_ids)
+        finally:
+            if download_capture is not None:
+                download_capture.close()
 
 
 def _detect_captcha_type(driver: BrowserContext) -> str | None:

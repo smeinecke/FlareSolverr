@@ -15,6 +15,7 @@ from selenium.webdriver.chrome.webdriver import WebDriver
 
 from flaresolverr import utils
 from flaresolverr.backends.browser_context import BrowserContext
+from flaresolverr.download_capture import cleanup_driver_download_dirs
 
 
 class SessionLimitExceededError(Exception):
@@ -364,7 +365,13 @@ class SessionsStorage:
                 except (ChildProcessError, OSError):
                     break
 
-            # Clean up any leaked temp dirs from crashed or failed sessions
+            # Retry exact download-capture directories deferred by file-handle
+            # cleanup, then clean up any other leaked temp dirs from crashed or
+            # failed sessions.
+            try:
+                cleanup_driver_download_dirs(session.driver)
+            except Exception:
+                logger.debug("Deferred download capture cleanup failed", exc_info=True)
             utils._cleanup_orphaned_temp_dirs()
 
         return True
