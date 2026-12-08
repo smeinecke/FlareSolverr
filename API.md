@@ -311,6 +311,7 @@ Clicks an element in the session's browser using an XPath selector.
 | --------- | ----- |
 | session | The session ID to click in. |
 | selector | XPath selector for the element to click. |
+| download | Optional, default false. Capture a file downloaded by the click. See [Browser download capture](#browser-download-capture). |
 
 ### + `sessions.clear`
 
@@ -331,6 +332,7 @@ Executes a list of browser actions in a session without re-navigating.
 | --------- | ----- |
 | session | The session ID to execute actions in. |
 | actions | List of action objects. See [Browser Actions](#browser-actions). |
+| download | Optional, default false. Capture a file downloaded while the action chain runs. See [Browser download capture](#browser-download-capture). |
 
 Example:
 
@@ -342,6 +344,39 @@ Example:
     {"type": "wait", "seconds": 2},
     {"type": "click", "selector": "//button[contains(.,'Verify')]"},
     {"type": "wait_for", "selector": "//div[@id='results']"}
+  ]
+}
+```
+
+### Browser download capture
+
+`download: true` is supported by `request.get`, `request.post`, `sessions.click`, and `sessions.action`. For requests, capture is armed immediately before the target navigation or form submission and remains active through request actions and `waitInSeconds`. For session commands, it is armed immediately before the click or action chain. This covers attachment navigations, form submissions that return `Content-Disposition: attachment`, JavaScript-initiated downloads, and blob downloads that have no HTTP response to replay.
+
+When one completed file is captured, the response contains:
+
+- `solution.response`: file content. Strictly UTF-8-decodable files whose inferred type is textual are returned as text with `isBinary: false`. Other bytes are base64-encoded with `isBinary: true`.
+- `solution.downloadFilename`: browser-chosen basename.
+- `solution.headers`: exactly two inferred headers. `Content-Type` is inferred from the filename, defaulting to `application/octet-stream`; `Content-Length` is the original byte count, including `0`.
+- `solution.status`: explicit `null`, because a browser-managed download is not a document response with an honest status.
+- `solution.url`: the current browser page URL, which can remain the page containing the download link.
+
+Normal cookies, screenshots, HAR data, challenge classification, and `evalResult` values are retained where the command already supports them. A command returns one file. If several completed files are observed in the operation-private download directory, visible partial files are allowed to finish first and the newest completed file is selected.
+
+After the triggering navigation, click, action chain, and configured waits, FlareSolverr checks for file activity immediately and waits up to one second for activity to begin. Waiting is additionally clamped to the operation deadline derived from `maxTimeout` (milliseconds, default `60000`; session commands measure it from acquisition of the session lock). Once activity is observed, cancellation, a stalled partial download, or a read failure is an error. It does not fall back to a second HTTP fetch, preventing replay of a POST or a one-time download URL. If no file appears, requests use the existing direct-download path (`Page.getResourceContent`, in-page fetch, then page source), while session click/action responses keep their ordinary fields and omit `downloadFilename`.
+
+Capture uses a private temporary directory through Chromium's CDP download controls and restores the prior behavior before the browser is reused. It targets the Selenium Chromium backends (custom patched Chromium and stock Chromium through undetected-chromedriver). Playwright and Camoufox do not expose these CDP download controls through the adapter; on those backends requests retain the legacy fallback behavior and session commands omit captured-file fields.
+
+Example for a page whose download starts after a click and a short delay:
+
+```json
+{
+  "cmd": "sessions.action",
+  "session": "my-session",
+  "download": true,
+  "maxTimeout": 10000,
+  "actions": [
+    {"type": "click", "selector": "//button[@id='export']"},
+    {"type": "wait", "seconds": 2}
   ]
 }
 ```
@@ -425,6 +460,7 @@ By default the same-origin restriction is also enforced **through redirects**: t
 | headers | Optional. Custom HTTP headers to send with the request. |
 | returnOnlyCookies | Optional, default false. Only returns the cookies. |
 | returnScreenshot | Optional, default false. Captures a screenshot as Base64 PNG. |
+| download | Optional, default false. Return binary or downloaded content. With action-triggered downloads, the browser download is captured as described in [Browser download capture](#browser-download-capture). `returnOnlyCookies` takes precedence and disables download capture. |
 | recordHar | Optional, default false. When `true`, records the network traffic during the request as a HAR 1.2 object and returns it in `solution.har`. |
 | proxy | Optional, default disabled. Eg: `"proxy": {"url": "http://127.0.0.1:8888"}`. When a `session` is provided and `proxy` is passed, the session's proxy is updated dynamically without restarting Chrome. Omitting `proxy` on a reused session keeps the previously set proxy sticky. Passing an explicit empty proxy (`{}` or `{"url": ""}`) clears the proxy on that session. |
 | waitInSeconds | Optional. Wait after solving the challenge before returning results. |

@@ -1337,3 +1337,82 @@ class TestScreenSizeOverride:
         assert "--stealth-screen-size" not in joined2
         assert "--stealth-screen-avail-pos" not in joined2
         assert "--stealth-screen-avail-size" in joined2
+
+
+def _replay_click_positions(chains, center):
+    """Replay the recorded action chain into absolute pointer positions."""
+    positions = []
+    anchor = chains.move_to_element_with_offset.call_args[0][1:3]
+    x = center[0] + anchor[0]
+    y = center[1] + anchor[1]
+    positions.append((x, y))
+    for call in chains.move_by_offset.call_args_list:
+        dx, dy = call[0][0], call[0][1]
+        x += dx
+        y += dy
+        positions.append((x, y))
+    return positions
+
+
+def _patch_extreme_randomness(monkeypatch, direction):
+    """Force every randomized component to push in one direction."""
+    monkeypatch.setattr(utils.random, "gauss", lambda mu, sigma: direction * 60.0)
+    monkeypatch.setattr(
+        utils.random,
+        "uniform",
+        lambda a, b: b if direction > 0 else a,
+    )
+    monkeypatch.setattr(utils.random, "randint", lambda a, b: b if direction > 0 else a)
+    monkeypatch.setattr(utils.random, "choice", lambda seq: seq[0])
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+@pytest.mark.parametrize(
+    "rect",
+    [
+        {"x": 0.0, "y": 0.0, "width": 20.0, "height": 10.0},
+        {"x": 780.0, "y": 580.0, "width": 20.0, "height": 20.0},
+    ],
+)
+def test_human_like_click_never_leaves_viewport(monkeypatch, direction, rect):
+    # Regression for #235: with randomness forced to push every component
+    # (edge starts, tremor, overshoot, hover, press wiggle) out of the
+    # viewport, every absolute pointer position must still remain inside it.
+    _patch_extreme_randomness(monkeypatch, direction)
+    viewport = (800, 600)
+    driver, chains = _make_click_driver(viewport=viewport, rect=rect)
+    element = MagicMock()
+
+    utils._human_like_click(driver, element)
+
+    center = (rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
+    positions = _replay_click_positions(chains, center)
+    assert len(positions) > 3
+    for pos in positions:
+        assert 0 <= pos[0] <= viewport[0] - 1, f"x out of bounds: {pos}"
+        assert 0 <= pos[1] <= viewport[1] - 1, f"y out of bounds: {pos}"
+    stash = driver._flaresolverr_mouse_pos
+    assert 0 <= stash[0] <= viewport[0] - 1
+    assert 0 <= stash[1] <= viewport[1] - 1
+
+
+def test_human_like_click_target_stays_inside_element(monkeypatch):
+    # The final click target is clamped into the element rectangle even when
+    # the gaussian offset would drift outside a small element.
+    monkeypatch.setattr(utils.random, "gauss", lambda mu, sigma: 60.0)
+    monkeypatch.setattr(utils.random, "uniform", lambda a, b: b)
+    monkeypatch.setattr(utils.random, "randint", lambda a, b: b)
+    monkeypatch.setattr(utils.random, "choice", lambda seq: seq[0])
+    rect = {"x": 300.0, "y": 200.0, "width": 20.0, "height": 10.0}
+    driver, chains = _make_click_driver(rect=rect)
+    element = MagicMock()
+
+    utils._human_like_click(driver, element)
+
+    # The chain's convergence point before the intentional press wiggle (the
+    # final move_by_offset) must be the element-clamped target.
+    center = (rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
+    positions = _replay_click_positions(chains, center)
+    pre_wiggle = positions[-2]
+    assert rect["x"] <= pre_wiggle[0] <= rect["x"] + rect["width"] - 1
+    assert rect["y"] <= pre_wiggle[1] <= rect["y"] + rect["height"] - 1

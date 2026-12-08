@@ -17,6 +17,7 @@ class ChallengeResolutionResultT:
     privatecaptcha_token: str | None = None
     altcha_payload: str | None = None
     isBinary: bool | None = None
+    downloadFilename: str | None = None
     # True when the captured response is a challenge page, not the target's
     # application response (postDataRaw / sessions.fetch).
     challenged: bool | None = None

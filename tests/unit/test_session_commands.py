@@ -135,10 +135,12 @@ class TestSessionsEval:
 class TestSessionsNetwork:
     def test_network_returns_logs(self, _patch_sessions_storage):
         driver = _make_session_driver(
-            return_values={"get_log": [
-                {"message": '{"message": {"method": "Network.requestWillBeSent", "params": {}}}'},
-                {"message": '{"message": {"method": "Network.responseReceived", "params": {}}}'},
-            ]},
+            return_values={
+                "get_log": [
+                    {"message": '{"message": {"method": "Network.requestWillBeSent", "params": {}}}'},
+                    {"message": '{"message": {"method": "Network.responseReceived", "params": {}}}'},
+                ]
+            },
         )
         _register_session(_patch_sessions_storage, driver)
 
@@ -349,14 +351,16 @@ class TestSessionsCdp:
         )
         _register_session(_patch_sessions_storage, driver)
 
-        req = V1RequestBase({
-            "cmd": "sessions.cdp",
-            "session": "s1",
-            "cdp": {
-                "cmd": "Runtime.evaluate",
-                "params": {"expression": "1+1"},
-            },
-        })
+        req = V1RequestBase(
+            {
+                "cmd": "sessions.cdp",
+                "session": "s1",
+                "cdp": {
+                    "cmd": "Runtime.evaluate",
+                    "params": {"expression": "1+1"},
+                },
+            }
+        )
         res = svc._cmd_sessions_cdp(req)
 
         assert res.status == "ok"
@@ -566,3 +570,165 @@ class TestSessionsFetch:
         calls = [c[0][0] for c in driver.set_script_timeout.call_args_list]
         assert calls[0] == 100.0  # 90s + 10s margin
         assert calls[-1] == 30  # restored to the WebDriver default
+
+
+class FakeDownloadCapture:
+    """Controllable capture double for session-command wiring tests."""
+
+    next_download = None
+    instances = []
+
+    def __init__(self, driver):
+        self.driver = driver
+        self.events = ["init"]
+        self.deadline = None
+        FakeDownloadCapture.instances.append(self)
+
+    def arm(self):
+        self.events.append("arm")
+        return True
+
+    def collect(self, deadline):
+        self.events.append("collect")
+        self.deadline = deadline
+        download = FakeDownloadCapture.next_download
+        if isinstance(download, BaseException):
+            raise download
+        return download
+
+    def close(self):
+        self.events.append("close")
+
+    def wait_closed(self, timeout):
+        return True
+
+
+@pytest.fixture
+def fake_download_capture(monkeypatch):
+    from flaresolverr.download_capture import CapturedDownload
+
+    FakeDownloadCapture.next_download = CapturedDownload("report.bin", b"file-bytes")
+    FakeDownloadCapture.instances = []
+    monkeypatch.setattr(svc, "BrowserDownloadCapture", FakeDownloadCapture)
+    return FakeDownloadCapture
+
+
+class TestSessionDownloadCapture:
+    def test_click_download_returns_file_and_normal_fields(self, _patch_sessions_storage, fake_download_capture):
+        element = MagicMock()
+        element.is_displayed.return_value = True
+        element.get_attribute.return_value = None
+        driver = _make_session_driver(return_values={"find_element": element, "get_cookies": [{"name": "sid", "value": "1"}]})
+        _register_session(_patch_sessions_storage, driver)
+
+        with patch.object(svc, "_human_like_click"):
+            req = V1RequestBase(
+                {
+                    "cmd": "sessions.click",
+                    "session": "s1",
+                    "selector": "//a[@id='download']",
+                    "download": True,
+                    "maxTimeout": 5000,
+                }
+            )
+            res = svc._cmd_sessions_click(req)
+
+        assert res.status == "ok"
+        assert res.solution.response == "ZmlsZS1ieXRlcw=="
+        assert res.solution.isBinary is True
+        assert res.solution.downloadFilename == "report.bin"
+        assert res.solution.status is None
+        assert res.solution.headers == {"Content-Type": "application/octet-stream", "Content-Length": "10"}
+        assert res.solution.url == "https://example.com"
+        assert res.solution.cookies == [{"name": "sid", "value": "1"}]
+        capture = fake_download_capture.instances[0]
+        assert capture.events == ["init", "arm", "collect", "close"]
+        assert capture.deadline is not None
+
+    def test_click_without_download_does_not_create_capture(self, _patch_sessions_storage, fake_download_capture):
+        element = MagicMock()
+        element.is_displayed.return_value = True
+        element.get_attribute.return_value = None
+        driver = _make_session_driver(return_values={"find_element": element, "get_cookies": []})
+        _register_session(_patch_sessions_storage, driver)
+
+        with patch.object(svc, "_human_like_click"):
+            req = V1RequestBase({"cmd": "sessions.click", "session": "s1", "selector": "//button"})
+            res = svc._cmd_sessions_click(req)
+
+        assert res.status == "ok"
+        assert fake_download_capture.instances == []
+        assert "downloadFilename" not in svc.utils.object_to_dict(res)["solution"]
+
+    def test_action_download_preserves_eval_result(self, _patch_sessions_storage, fake_download_capture):
+        driver = _make_session_driver(title="Page", return_values={"get_cookies": []})
+        _register_session(_patch_sessions_storage, driver)
+        actions = [{"type": "click", "selector": "//a"}, {"type": "eval", "script": "return 7"}]
+
+        with patch.object(svc, "_execute_actions", return_value=[None, 7]) as mock_exec:
+            req = V1RequestBase({"cmd": "sessions.action", "session": "s1", "actions": actions, "download": True})
+            res = svc._cmd_sessions_action(req)
+
+        assert res.status == "ok"
+        assert res.solution.evalResult == 7
+        assert res.solution.downloadFilename == "report.bin"
+        assert res.solution.status is None
+        assert res.solution.response == "ZmlsZS1ieXRlcw=="
+        mock_exec.assert_called_once_with(driver, actions)
+        assert fake_download_capture.instances[0].events == ["init", "arm", "collect", "close"]
+
+    def test_action_error_restores_capture_and_skips_collect(self, _patch_sessions_storage, fake_download_capture):
+        driver = _make_session_driver(return_values={"get_cookies": []})
+        _register_session(_patch_sessions_storage, driver)
+        actions = [{"type": "eval", "script": "bad"}]
+
+        with patch.object(svc, "_execute_actions", side_effect=RuntimeError("action failed")):
+            req = V1RequestBase({"cmd": "sessions.action", "session": "s1", "actions": actions, "download": True})
+            with pytest.raises(Exception, match="Error executing actions"):
+                svc._cmd_sessions_action(req)
+
+        assert fake_download_capture.instances[0].events == ["init", "arm", "close"]
+
+    def test_action_without_file_returns_ordinary_result(self, _patch_sessions_storage, fake_download_capture):
+        fake_download_capture.next_download = None
+        driver = _make_session_driver(title="Page", return_values={"get_cookies": []})
+        _register_session(_patch_sessions_storage, driver)
+
+        with patch.object(svc, "_execute_actions", return_value=[]):
+            req = V1RequestBase({"cmd": "sessions.action", "session": "s1", "actions": [{"type": "wait", "seconds": 0}], "download": True})
+            res = svc._cmd_sessions_action(req)
+
+        assert res.status == "ok"
+        assert res.solution.response is None
+        assert "downloadFilename" not in svc.utils.object_to_dict(res)["solution"]
+        assert fake_download_capture.instances[0].events == ["init", "arm", "collect", "close"]
+
+    def test_action_incomplete_download_is_hard_error_not_ordinary_result(self, _patch_sessions_storage, fake_download_capture):
+        from flaresolverr.download_capture import DownloadCaptureError
+
+        fake_download_capture.next_download = DownloadCaptureError("did not complete")
+        driver = _make_session_driver(return_values={"get_cookies": []})
+        _register_session(_patch_sessions_storage, driver)
+
+        with patch.object(svc, "_execute_actions", return_value=[]):
+            req = V1RequestBase({"cmd": "sessions.action", "session": "s1", "actions": [{"type": "wait", "seconds": 0}], "download": True})
+            with pytest.raises(DownloadCaptureError, match="did not complete"):
+                svc._cmd_sessions_action(req)
+
+    def test_cdp_download_override_is_tracked(self, _patch_sessions_storage):
+        driver = _make_session_driver(return_values={"execute_cdp_cmd": {}})
+        _register_session(_patch_sessions_storage, driver)
+        params = {"behavior": "deny"}
+
+        with patch.object(svc, "remember_user_download_behavior") as mock_remember:
+            req = V1RequestBase(
+                {
+                    "cmd": "sessions.cdp",
+                    "session": "s1",
+                    "cdp": {"cmd": "Browser.setDownloadBehavior", "params": params},
+                }
+            )
+            res = svc._cmd_sessions_cdp(req)
+
+        assert res.status == "ok"
+        mock_remember.assert_called_once_with(driver, "Browser.setDownloadBehavior", params)

@@ -541,7 +541,16 @@ jobs:
           DRIVER_BACKEND: ${{ matrix.backend }}
           CHROME_EXE_PATH: ${{ matrix.backend == 'custom_chromium' && '/tmp/chromium/chrome' || '' }}
         run: |
-          uv run pytest tests/integration/test_api.py tests/integration/test_js_injection_integration.py tests/integration/test_sites.py tests/integration/test_bot_challenge.py -vv -m integration -k "not proxy"
+          test_files=(
+            tests/integration/test_api.py
+            tests/integration/test_js_injection_integration.py
+            tests/integration/test_sites.py
+            tests/integration/test_bot_challenge.py
+          )
+          if [[ "${{ matrix.backend }}" == "undetected_chromedriver" || "${{ matrix.backend }}" == "custom_chromium" ]]; then
+            test_files+=(tests/integration/test_action_downloads_integration.py)
+          fi
+          uv run pytest "${test_files[@]}" -vv -m integration -k "not proxy"
 
       - name: Upload diagnostics
         if: always()

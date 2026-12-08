@@ -1,4 +1,3 @@
-
 import pytest
 
 pytest.importorskip("func_timeout")
@@ -83,7 +82,9 @@ def test_build_challenge_result_flags_vercel_mitigated_document(monkeypatch):
     )
 
     result = _build_challenge_result(
-        req, driver, None,
+        req,
+        driver,
+        None,
         doc_evidence=_make_doc_evidence({"x-vercel-mitigated": "challenge"}),
     )
 
@@ -100,7 +101,9 @@ def test_build_challenge_result_flags_cf_mitigated_document(monkeypatch):
     )
 
     result = _build_challenge_result(
-        req, driver, None,
+        req,
+        driver,
+        None,
         doc_evidence=_make_doc_evidence({"cf-mitigated": "challenge"}),
     )
 
@@ -116,7 +119,9 @@ def test_build_challenge_result_clean_document_not_challenged(monkeypatch):
     )
 
     result = _build_challenge_result(
-        req, driver, None,
+        req,
+        driver,
+        None,
         doc_evidence=_make_doc_evidence({"content-type": "text/html"}),
     )
 
@@ -124,10 +129,7 @@ def test_build_challenge_result_clean_document_not_challenged(monkeypatch):
 
 
 def test_build_challenge_result_flags_heray_challenge_body(monkeypatch):
-    driver = FakeDriver(
-        page_source='<html><head><title>Security Check</title>'
-                    '<script src="/__ray_static/1.js"></script></head></html>'
-    )
+    driver = FakeDriver(page_source='<html><head><title>Security Check</title><script src="/__ray_static/1.js"></script></head></html>')
     req = _make_req()
     monkeypatch.setattr(
         "flaresolverr.flaresolverr_service.utils.get_user_agent",
@@ -320,3 +322,264 @@ def test_get_download_content_page_source_fallback():
     assert content == "<html></html>"
     assert is_binary is False
     assert headers is None
+
+
+def test_build_challenge_result_captured_file_overrides_document_and_raw_post(monkeypatch):
+    import base64
+
+    from flaresolverr.download_capture import CapturedDownload
+
+    driver = FakeDriver()
+    driver._flaresolverr_raw_post_result = {
+        "status": 201,
+        "headers": {"content-type": "application/json", "x-secret": "raw"},
+        "body": '{"raw": true}',
+    }
+    req = _make_req(download=True)
+    req.postDataRaw = '{"x":1}'
+    captured = CapturedDownload("report.bin", b"\x00file\xff")
+
+    class Capture:
+        def __init__(self):
+            self.calls = []
+
+        def collect(self, deadline):
+            self.calls.append(deadline)
+            return captured
+
+    capture = Capture()
+    monkeypatch.setattr(
+        "flaresolverr.flaresolverr_service.utils.get_user_agent",
+        lambda _driver: "TestUA",
+    )
+
+    result = _build_challenge_result(
+        req,
+        driver,
+        None,
+        doc_evidence=_make_doc_evidence({"content-type": "text/html"}),
+        download_capture=capture,
+        operation_deadline=123.0,
+    )
+
+    assert capture.calls == [123.0]
+    assert result.downloadFilename == "report.bin"
+    assert result.status is None
+    assert result.headers == {"Content-Type": "application/octet-stream", "Content-Length": "6"}
+    assert base64.b64decode(result.response) == b"\x00file\xff"
+    assert result.isBinary is True
+    assert result.url == "https://example.com/image.jpg"
+    assert result.cookies == [{"name": "test", "value": "cookie"}]
+
+
+def test_build_challenge_result_captured_text_preserves_bytes_decoding(monkeypatch):
+    from flaresolverr.download_capture import CapturedDownload
+
+    driver = FakeDriver()
+    req = _make_req(download=True)
+    payload = "héllo\r\n".encode()
+
+    class Capture:
+        def collect(self, deadline):
+            return CapturedDownload("notes.txt", payload)
+
+    monkeypatch.setattr(
+        "flaresolverr.flaresolverr_service.utils.get_user_agent",
+        lambda _driver: "TestUA",
+    )
+
+    result = _build_challenge_result(req, driver, None, download_capture=Capture(), operation_deadline=1.0)
+
+    assert result.response == payload.decode()
+    assert "\r\n" in result.response
+    assert result.isBinary is False
+    assert result.headers["Content-Length"] == str(len(payload))
+
+
+def test_build_challenge_result_no_captured_file_uses_direct_fallback(monkeypatch):
+    driver = FakeDriver()
+    req = _make_req(download=True)
+
+    class Capture:
+        def collect(self, deadline):
+            return None
+
+    monkeypatch.setattr(
+        "flaresolverr.flaresolverr_service.utils.get_user_agent",
+        lambda _driver: "TestUA",
+    )
+    monkeypatch.setattr(
+        "flaresolverr.flaresolverr_service._get_download_content",
+        lambda _driver, _url: ("direct-content", False, {"Content-Type": "text/plain"}),
+    )
+
+    result = _build_challenge_result(req, driver, None, download_capture=Capture(), operation_deadline=1.0)
+
+    assert result.response == "direct-content"
+    assert result.isBinary is False
+    assert result.headers == {"Content-Type": "text/plain"}
+    assert "downloadFilename" not in result.__dict__
+
+
+def test_observed_incomplete_download_never_uses_second_fetch(monkeypatch):
+    from flaresolverr.download_capture import DownloadCaptureError
+
+    driver = FakeDriver()
+    req = _make_req(download=True)
+
+    class Capture:
+        def collect(self, deadline):
+            raise DownloadCaptureError("browser download did not complete")
+
+    def forbidden_fallback(_driver, _url):
+        raise AssertionError("direct fallback must not run after observed download activity")
+
+    monkeypatch.setattr(
+        "flaresolverr.flaresolverr_service.utils.get_user_agent",
+        lambda _driver: "TestUA",
+    )
+    monkeypatch.setattr("flaresolverr.flaresolverr_service._get_download_content", forbidden_fallback)
+
+    with pytest.raises(DownloadCaptureError, match="did not complete"):
+        _build_challenge_result(req, driver, None, download_capture=Capture(), operation_deadline=1.0)
+
+
+def test_build_challenge_result_return_only_cookies_skips_capture(monkeypatch):
+    driver = FakeDriver()
+    req = _make_req(download=True, return_only_cookies=True)
+
+    class Capture:
+        def __init__(self):
+            self.called = False
+
+        def collect(self, deadline):
+            self.called = True
+            raise AssertionError("collect must not run for returnOnlyCookies")
+
+    capture = Capture()
+    monkeypatch.setattr(
+        "flaresolverr.flaresolverr_service.utils.get_user_agent",
+        lambda _driver: "TestUA",
+    )
+
+    result = _build_challenge_result(req, driver, None, download_capture=capture, operation_deadline=1.0)
+
+    assert capture.called is False
+    assert result.response is None
+
+
+def test_captured_file_wire_format_distinguishes_null_and_absent(monkeypatch):
+    from flaresolverr import utils
+    from flaresolverr.download_capture import CapturedDownload
+    from flaresolverr.flaresolverr_service import _apply_captured_download_result
+
+    result = ChallengeResolutionResultT({})
+    _apply_captured_download_result(result, CapturedDownload("empty.bin", b""))
+    envelope = type("Envelope", (), {})()
+    envelope.solution = result
+    serialized = utils.object_to_dict(envelope)["solution"]
+
+    assert serialized["status"] is None
+    assert serialized["downloadFilename"] == "empty.bin"
+    assert serialized["headers"]["Content-Length"] == "0"
+
+    ordinary = ChallengeResolutionResultT({})
+    ordinary_envelope = type("Envelope", (), {})()
+    ordinary_envelope.solution = ordinary
+    ordinary_serialized = utils.object_to_dict(ordinary_envelope)["solution"]
+    assert "downloadFilename" not in ordinary_serialized
+    assert "status" not in ordinary_serialized
+
+
+def test_evil_logic_arms_after_cookie_bootstrap_and_closes_after_result(monkeypatch):
+    from flaresolverr import flaresolverr_service as svc
+
+    events = []
+
+    class Capture:
+        def arm(self):
+            events.append("arm")
+            return True
+
+        def close(self):
+            events.append("close")
+
+    def fake_cookies(req, driver, target_url):
+        events.append("cookies")
+
+    def fake_navigate(req, driver, method, target_url):
+        events.append("navigate")
+        return None
+
+    def fake_build(req, driver, token, **kwargs):
+        events.append("build")
+        assert isinstance(kwargs.get("download_capture"), Capture)
+        assert kwargs.get("operation_deadline") == 55.0
+        return ChallengeResolutionResultT({})
+
+    driver = FakeDriver()
+    driver.title = "Example"
+    req = _make_req(download=True)
+    monkeypatch.setattr(svc.utils, "get_performance_log", lambda _driver: [])
+    monkeypatch.setattr(svc, "_set_request_cookies", fake_cookies)
+    monkeypatch.setattr(svc, "_navigate_request", fake_navigate)
+    monkeypatch.setattr(svc, "_build_challenge_result", fake_build)
+    monkeypatch.setattr(svc, "_raise_if_navigation_error", lambda _driver: None)
+    monkeypatch.setattr(svc, "_raise_if_access_denied", lambda _driver, _title: None)
+    monkeypatch.setattr(svc.SERVICE_MANAGER, "detect", lambda _driver, _services: None)
+
+    result = svc._evil_logic(req, driver, "GET", [], Capture(), 55.0)
+
+    assert result.status == "ok"
+    assert events == ["cookies", "arm", "navigate", "build", "close"]
+
+
+def test_evil_logic_closes_capture_when_navigation_fails(monkeypatch):
+    from flaresolverr import flaresolverr_service as svc
+
+    events = []
+
+    class Capture:
+        def arm(self):
+            events.append("arm")
+            return True
+
+        def close(self):
+            events.append("close")
+
+    driver = FakeDriver()
+    req = _make_req(download=True)
+    monkeypatch.setattr(svc.utils, "get_performance_log", lambda _driver: [])
+    monkeypatch.setattr(svc, "_set_request_cookies", lambda *args: events.append("cookies"))
+    monkeypatch.setattr(svc, "_navigate_request", lambda *args: (_ for _ in ()).throw(RuntimeError("nav failed")))
+
+    with pytest.raises(RuntimeError, match="nav failed"):
+        svc._evil_logic(req, driver, "GET", [], Capture(), 55.0)
+
+    assert events == ["cookies", "arm", "close"]
+
+
+def test_response_debug_log_omits_captured_file_bytes(monkeypatch, caplog):
+    import logging
+
+    from flaresolverr import flaresolverr_service as svc
+    from flaresolverr.dtos import V1ResponseBase
+
+    secret_payload = "SECRET-DOWNLOAD-BYTES"
+    response = V1ResponseBase({})
+    response.status = "ok"
+    response.message = ""
+    response.solution = ChallengeResolutionResultT({})
+    response.solution.response = secret_payload
+    response.solution.downloadFilename = "secret.txt"
+
+    monkeypatch.setattr(svc, "_controller_v1_handler", lambda req: response)
+    monkeypatch.setattr(svc.utils, "get_flaresolverr_version", lambda: "test")
+    caplog.set_level(logging.DEBUG, logger="flaresolverr.flaresolverr_service")
+
+    req = V1RequestBase({"cmd": "sessions.click", "session": "s1", "selector": "//a", "download": True})
+    result = svc.controller_v1_endpoint(req)
+
+    assert result is response
+    assert secret_payload not in caplog.text
+    assert "<captured download 'secret.txt' omitted>" in caplog.text
