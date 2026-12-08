@@ -153,6 +153,8 @@ def apply_audio_noise(samples: list[float], seed: int) -> list[float]:
         if s == 0.0:
             out.append(s)
             continue
-        v = _f32(s + n)
+        # the browser buffer holds float32 values: round the input operand
+        # first, then the exact float64 sum rounds correctly to f32
+        v = _f32(_f32(s) + n)
         out.append(-1.0 if v < -1.0 else (1.0 if v > 1.0 else v))
     return out

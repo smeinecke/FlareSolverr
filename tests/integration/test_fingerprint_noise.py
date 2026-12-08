@@ -399,5 +399,9 @@ class TestFingerprintNoise(unittest.TestCase):
         self.assertEqual(body, direct)
 
     def test_webgl_below_gate_untouched(self):
-        data = _b64decode(self.probes["A1"]["webgl_small"])
-        self.assertEqual(data, bytes(len(data)))
+        # below the 8x8 gate the readback must match the ablation arm exactly
+        # (content is two-tone since the v2 probe redesign, never zeros)
+        seeded = _b64decode(self.probes["A1"]["webgl_small"])
+        stock = _b64decode(self.probes["C"]["webgl_small"])
+        self.assertEqual(seeded, stock)
+        self.assertNotEqual(seeded, bytes(len(seeded)))

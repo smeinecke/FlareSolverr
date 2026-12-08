@@ -447,7 +447,7 @@ NOISE_PROBE_SCRIPT = r"""
     // stay exact.
     const fdiv = document.createElement('div');
     fdiv.style.cssText =
-      'position:absolute;left:137.5px;top:71.25px;width:200px;height:100px;margin:0;padding:0;border:0';
+      'position:absolute;left:437.5px;top:271.25px;width:200px;height:100px;margin:0;padding:0;border:0';
     document.body.appendChild(fdiv);
     const fr = fdiv.getBoundingClientRect();
     out.rect_frac = { x: fr.x, y: fr.y, width: fr.width, height: fr.height };
