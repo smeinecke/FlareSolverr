@@ -55,7 +55,7 @@ Replace `POST /v1` with `POST /v1/<group>/<command>`. The URL path is mapped to 
 ```bash
 curl -L -X POST 'http://localhost:8191/v1/sessions/create' \
   -H 'Content-Type: application/json' \
-  -d '{"session": "local.v1.00000000000000000000000000000000"}'
+  -d '{}'
 ```
 
 **Example: Sending a request via URL path**
@@ -86,13 +86,13 @@ A subset of commands have dedicated REST-style endpoints with semantic HTTP meth
 **Example: Destroying a session via DELETE**
 
 ```bash
-curl -L -X DELETE 'http://localhost:8191/v1/sessions/my-session-id'
+curl -L -X DELETE 'http://localhost:8191/v1/sessions/local.v1.00000000000000000000000000000000'
 ```
 
 The session ID is taken from the URL path, so no JSON body is required. You can also send a body if needed:
 
 ```bash
-curl -L -X DELETE 'http://localhost:8191/v1/sessions/my-session-id' \
+curl -L -X DELETE 'http://localhost:8191/v1/sessions/local.v1.00000000000000000000000000000000' \
   -H 'Content-Type: application/json' \
   -d '{}'
 ```
