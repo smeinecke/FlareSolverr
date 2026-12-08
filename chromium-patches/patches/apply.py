@@ -44,6 +44,11 @@ PATCH_IDS = [
 def _patch_ids() -> list[str]:
     """Effective patch IDs, adjusted for build variants."""
     ids = list(PATCH_IDS)
+    # Construction-version marker: this apply.py generates the content-aware
+    # v2 noise (issue #204). v1 binaries carry only "fingerprint-noise"; the
+    # integration harness gates v2-strict assertions on the v2 marker so
+    # pre-refresh production binaries skip instead of failing.
+    ids.append("fingerprint-noise-v2")
     if os.environ.get("FLARESOLVERR_WEBDRIVER_ABSENT_PROPERTY") == "1":
         # Patch 2 ablation variant: navigator.webdriver absent (undefined)
         # instead of present-but-false. The absent shape is a detection tell —

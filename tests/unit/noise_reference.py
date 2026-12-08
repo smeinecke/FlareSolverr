@@ -112,7 +112,7 @@ def rect_shift_units(seed: int, orig_x: float = 0.5, orig_y: float = 0.5) -> tup
 
     if float(orig_x) == math.floor(orig_x) and float(orig_y) == math.floor(orig_y):
         return 0, 0
-    pos_key = "_" + str(int(math.floor(orig_x))) + "_" + str(int(math.floor(orig_y)))
+    pos_key = "_" + str(math.floor(orig_x)) + "_" + str(math.floor(orig_y))
 
     def units(axis: str) -> int:
         v = cityhash64_libcxx((str(seed) + "offset_" + axis + pos_key).encode()) & 7

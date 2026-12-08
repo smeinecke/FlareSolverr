@@ -93,14 +93,17 @@ class TestFingerprintNoise(unittest.TestCase):
         # constructions depend on, through an independent surface.
         cls._saved_quota = os.environ.get("STEALTH_STORAGE_QUOTA")
         os.environ["STEALTH_STORAGE_QUOTA"] = "1"
-        if not utils._custom_chromium_has_patch("fingerprint-noise"):
+        # v2 construction gate: pre-refresh v1 binaries skip the suite
+        # entirely - the expectations below encode content-aware semantics
+        # that did not exist before the redesign (issue #204).
+        if not utils._custom_chromium_has_patch("fingerprint-noise-v2"):
             cls.probes = None
             return
         cls.probes = {}
         for arm, seed, noise_env in [
-            ("A1", SEED_A, None),
-            ("A2", SEED_A, None),
-            ("B", SEED_B, None),
+            ("A1", SEED_A, "1"),
+            ("A2", SEED_A, "1"),
+            ("B", SEED_B, "1"),
             ("C", SEED_A, "0"),
         ]:
             os.environ["STEALTH_PROFILE_SEED"] = str(seed)
@@ -138,7 +141,7 @@ class TestFingerprintNoise(unittest.TestCase):
 
     def setUp(self):
         if self.probes is None:
-            self.skipTest("binary does not advertise fingerprint-noise")
+            self.skipTest("binary does not advertise fingerprint-noise-v2")
         for arm, probe in self.probes.items():
             if "error" in probe:
                 self.fail(f"probe arm {arm} failed in-page: {probe['error']}")
