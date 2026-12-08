@@ -521,6 +521,10 @@ jobs:
           CHROME_EXTRA_FLAGS: ${{ matrix.backend == 'custom_chromium' && '--enable-unsafe-swiftshader,--use-angle=swiftshader' || '' }}
           FLARESOLVERR_SINGLE_THREADED: ${{ (matrix.backend == 'playwright' || matrix.backend == 'camoufox') && 'true' || '' }}
           FLARESOLVERR_CUSTOM_CHROMIUM: ${{ matrix.backend == 'custom_chromium' && 'true' || '' }}
+          # Fingerprint noise is frozen opt-in experimental and convicted by
+          # every readback-analysis probe generation on bot-web-challenge -
+          # pin it off so the detector gate can never accidentally run noisy.
+          STEALTH_NOISE: "0"
         run: |
           nohup uv run python -m flaresolverr.flaresolverr > /tmp/flaresolverr.log 2>&1 &
           for i in {1..90}; do

@@ -704,6 +704,8 @@ def _custom_chromium_launch_args(
         # far - including v2 content-aware noise - because exact-rendering
         # content must not deviate on a stock browser. Noise is therefore
         # opt-in only, for threat models that do not face this detector class.
+        # Development frozen 2026-12-08 - no generation-3 redesign is pursued;
+        # the surface is retained unchanged for compatibility.
         noise_supported = _custom_chromium_has_patch("fingerprint-noise")
         noise_on = noise_env in ("1", "true", "on")
         if noise_on and noise_supported:
