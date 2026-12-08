@@ -469,6 +469,21 @@ class PatchApplier:
             ],
         )
 
+        self.add_include(
+            "third_party/blink/renderer/core/frame/visual_viewport.cc",
+            '#include "third_party/blink/renderer/core/layout/layout_view.h"',
+            after_patterns=[
+                '#include "third_party/blink/renderer/core/frame/visual_viewport.h"',
+            ],
+        )
+        self.add_include(
+            "third_party/blink/renderer/core/frame/visual_viewport.cc",
+            '#include "third_party/blink/renderer/core/layout/adjust_for_absolute_zoom.h"',
+            after_patterns=[
+                '#include "third_party/blink/renderer/core/layout/layout_view.h"',
+            ],
+        )
+
         self.patch(
             "third_party/blink/renderer/core/frame/visual_viewport.cc",
             "double VisualViewport::Width() const {\n"
@@ -479,14 +494,26 @@ class PatchApplier:
             "}",
             (
                 "double VisualViewport::Width() const {\n"
-                "  // When stealth flag is set, return the layout viewport width to avoid\n"
-                "  // visualViewport vs innerWidth coherence mismatch detection.\n"
+                "  // When stealth flag is set, report the layout viewport width inside\n"
+                "  // scrollbars - the exact primitive documentElement.clientWidth uses\n"
+                "  // (LayoutView::GetLayoutSize(kExcludeScrollbars)), so visualViewport\n"
+                "  // stays coherent with clientWidth in every scrollbar shape. Classic\n"
+                "  // scrollbars deduct on real desktop browsers, and visualViewport must\n"
+                "  // deduct equally; pinning the un-deducted frame size contradicted\n"
+                "  // clientWidth by the scrollbar thickness on every scrolled page.\n"
                 "  // Note: do NOT call window->innerWidth() here - that recurses back into\n"
                 "  // VisualViewport::Width() via Page::GetVisualViewport().Width().\n"
                 "  static const bool stealth_viewport =\n"
                 '      base::CommandLine::ForCurrentProcess()->HasSwitch("stealth-viewport-size");\n'
-                "  if (stealth_viewport && LocalMainFrame().View()) {\n"
-                "    return LocalMainFrame().View()->GetLayoutSize().width();\n"
+                "  if (stealth_viewport) {\n"
+                "    if (Document* stealth_doc = LocalMainFrame().GetDocument()) {\n"
+                "      stealth_doc->UpdateStyleAndLayout(DocumentUpdateReason::kJavaScript);\n"
+                "      if (LayoutView* stealth_layout_view = stealth_doc->GetLayoutView()) {\n"
+                "        return AdjustForAbsoluteZoom::AdjustInt(\n"
+                "            stealth_layout_view->GetLayoutSize(kExcludeScrollbars).width(),\n"
+                "            stealth_layout_view->Style());\n"
+                "      }\n"
+                "    }\n"
                 "  }\n"
                 "  DCHECK(IsActiveViewport());\n"
                 "  if (Document* document = LocalMainFrame().GetDocument())\n"
@@ -494,7 +521,7 @@ class PatchApplier:
                 "  return VisibleWidthCSSPx();\n"
                 "}"
             ),
-            "visualViewport Width() returns layout viewport width with stealth flag",
+            "visualViewport Width() returns scrollbar-excluding layout width with stealth flag",
         )
 
         self.patch(
@@ -507,14 +534,22 @@ class PatchApplier:
             "}",
             (
                 "double VisualViewport::Height() const {\n"
-                "  // When stealth flag is set, return the layout viewport height to avoid\n"
-                "  // visualViewport vs innerHeight coherence mismatch detection.\n"
+                "  // When stealth flag is set, report the layout viewport height inside\n"
+                "  // scrollbars - the exact primitive documentElement.clientHeight uses.\n"
+                "  // See Width() above for the coherence rationale.\n"
                 "  // Note: do NOT call window->innerHeight() here - that recurses back into\n"
                 "  // VisualViewport::Height() via Page::GetVisualViewport().Height().\n"
                 "  static const bool stealth_viewport =\n"
                 '      base::CommandLine::ForCurrentProcess()->HasSwitch("stealth-viewport-size");\n'
-                "  if (stealth_viewport && LocalMainFrame().View()) {\n"
-                "    return LocalMainFrame().View()->GetLayoutSize().height();\n"
+                "  if (stealth_viewport) {\n"
+                "    if (Document* stealth_doc = LocalMainFrame().GetDocument()) {\n"
+                "      stealth_doc->UpdateStyleAndLayout(DocumentUpdateReason::kJavaScript);\n"
+                "      if (LayoutView* stealth_layout_view = stealth_doc->GetLayoutView()) {\n"
+                "        return AdjustForAbsoluteZoom::AdjustInt(\n"
+                "            stealth_layout_view->GetLayoutSize(kExcludeScrollbars).height(),\n"
+                "            stealth_layout_view->Style());\n"
+                "      }\n"
+                "    }\n"
                 "  }\n"
                 "  DCHECK(IsActiveViewport());\n"
                 "  if (Document* document = LocalMainFrame().GetDocument())\n"
@@ -522,7 +557,7 @@ class PatchApplier:
                 "  return VisibleHeightCSSPx();\n"
                 "}"
             ),
-            "visualViewport Height() returns layout viewport height with stealth flag",
+            "visualViewport Height() returns scrollbar-excluding layout height with stealth flag",
         )
 
         # ──────────────────────────────────────────────────────────────────────────────
