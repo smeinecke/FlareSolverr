@@ -49,6 +49,10 @@ class _EchoHandler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/health" and not self.healthy:
+            self.send_response(500)
+            self.end_headers()
+            return
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -59,12 +63,16 @@ class _EchoHandler(BaseHTTPRequestHandler):
 
 class _EchoServer:
     def __init__(self, backend_id: str, port: int):
-        handler = type("Handler", (_EchoHandler,), {"backend_id": backend_id})
+        handler = type("Handler", (_EchoHandler,), {"backend_id": backend_id, "healthy": True})
+        self.handler = handler
         self.server = HTTPServer(("127.0.0.1", port), handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     def start(self):
         self.thread.start()
+
+    def set_healthy(self, healthy: bool):
+        self.handler.healthy = healthy
 
     def stop(self):
         self.server.shutdown()
@@ -253,6 +261,36 @@ class TestHAProxyOwnerRouting(unittest.TestCase):
         for _ in range(8):
             self.assertEqual(self.backend(_canonical("fs1")), "backend-1")
             self.assertEqual(self.backend(_canonical("fs2", "1")), "backend-2")
+
+    def _wait_status(self, session, wanted: int, timeout: float = 10.0) -> int:
+        deadline = time.time() + timeout
+        status = None
+        while time.time() < deadline:
+            status = self.request(session).status_code
+            if status == wanted:
+                return status
+            time.sleep(0.2)
+        self.fail(f"request status did not become {wanted} within {timeout}s (last: {status})")
+
+    def test_agent_weights_prefer_backend_with_more_capacity(self):
+        self.harness.agent1.set_state("ready 10%\n")
+        self.harness.agent2.set_state("ready 100%\n")
+        try:
+            time.sleep(0.8)
+            samples = [self.backend() for _ in range(100)]
+            self.assertGreaterEqual(samples.count("backend-2"), 70, f"unexpected placement distribution: {samples}")
+        finally:
+            self.harness.agent1.set_state("ready 100%\n")
+            time.sleep(0.5)
+
+    def test_reachable_owner_failing_health_check_fails_closed(self):
+        self.harness.backend1.set_healthy(False)
+        try:
+            self._wait_status(_canonical("fs1"), 503)
+            self.assertEqual(self.backend(_canonical("fs2", "1")), "backend-2")
+        finally:
+            self.harness.backend1.set_healthy(True)
+        self._wait_status(_canonical("fs1"), 200)
 
     def test_malformed_unknown_and_duplicate_owner_headers_are_rejected(self):
         self.assertEqual(self.request("legacy").status_code, 400)
