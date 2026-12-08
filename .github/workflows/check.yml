@@ -515,6 +515,9 @@ jobs:
           HEADLESS: "true"
           PORT: "8191"
           CHROME_EXE_PATH: ${{ matrix.backend == 'custom_chromium' && '/tmp/chromium/chrome' || '' }}
+          # GPU-less CI runners cannot create WebGL contexts without software
+          # GL - a desktop-identity tell under hasWebGLAvailabilityIssue.
+          CHROME_EXTRA_FLAGS: ${{ matrix.backend == 'custom_chromium' && '--enable-unsafe-swiftshader,--use-angle=swiftshader' || '' }}
           FLARESOLVERR_SINGLE_THREADED: ${{ (matrix.backend == 'playwright' || matrix.backend == 'camoufox') && 'true' || '' }}
           FLARESOLVERR_CUSTOM_CHROMIUM: ${{ matrix.backend == 'custom_chromium' && 'true' || '' }}
         run: |

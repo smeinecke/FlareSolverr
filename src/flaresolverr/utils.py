@@ -672,13 +672,13 @@ def _custom_chromium_launch_args(
         # safely; without a seed the native side keeps noise off on its own.
         noise_env = os.environ.get("STEALTH_NOISE", "").strip().lower()
         # Default-on keys on the v2 construction marker, not the base patch:
-        # v1 binaries carry content-blind noise that readback-analysis
-        # detectors identify statically, so noise must NOT activate by
-        # default there. Explicit STEALTH_NOISE=1 remains as the opt-in
-        # escape hatch for v1 binaries (documented detectable tradeoff).
+        # Readback-analysis exactness probes (solid fills, constant DC,
+        # width-determined sibling offsets) catch every noise generation so
+        # far - including v2 content-aware noise - because exact-rendering
+        # content must not deviate on a stock browser. Noise is therefore
+        # opt-in only, for threat models that do not face this detector class.
         noise_supported = _custom_chromium_has_patch("fingerprint-noise")
-        noise_default = _custom_chromium_has_patch("fingerprint-noise-v2")
-        noise_on = noise_env in ("1", "true", "on") or (noise_env not in ("0", "false", "off") and noise_default)
+        noise_on = noise_env in ("1", "true", "on")
         if noise_on and noise_supported:
             stealth_switches.append("--stealth-noise")
         for switch in stealth_switches:
