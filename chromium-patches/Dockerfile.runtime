@@ -14,7 +14,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libx11-6 libxcomposite1 libxcursor1 libxdamage1 libxext6 \
     libxfixes3 libxi6 libxrandr2 libxrender1 libxtst6 \
     libpango-1.0-0 libcairo2 libatk1.0-0 libatk-bridge2.0-0 libgdk-pixbuf-2.0-0 libatspi2.0-0 \
+    fonts-liberation2 fonts-crosextra-carlito fonts-crosextra-caladea \
+    && apt-get purge -y fonts-dejavu-core fonts-dejavu-mono \
     && rm -rf /var/lib/apt/lists/*
+
+# Windows font coherence: the browser claims a Windows desktop identity, so
+# font resolution must produce Windows-plausible metrics (issue #239). The
+# config maps Windows core-font names to their metric-compatible libre clones
+# and resolves generics to the same set. DejaVu is purged above - it exists on
+# essentially no real Windows installation and its presence is a Linux tell.
+COPY fonts-windows-coherence.conf /etc/fonts/conf.d/99-windows-coherence.conf
+RUN fc-cache -f >/dev/null 2>&1 || true
 
 # Copy pre-built binaries - context should have opt/chromium/ structure
 COPY opt/chromium/ /opt/chromium/
