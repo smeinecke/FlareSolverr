@@ -830,6 +830,45 @@ class TestChromeOptionsConsolidation:
         options = self._options(monkeypatch, stealth_mode="off", custom=True, patches=["input-timing"])
         assert "--stealth-input-timing" not in options.arguments
 
+    def test_input_coalescing_off_by_default(self, monkeypatch):
+        # opt-in experimental: fabrication is the riskiest input surface
+        monkeypatch.delenv("STEALTH_INPUT_COALESCING", raising=False)
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-coalescing"])
+        assert "--stealth-input-coalescing" not in options.arguments
+
+    def test_input_coalescing_optin_with_manifest(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_INPUT_COALESCING", "1")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-coalescing"])
+        assert "--stealth-input-coalescing" in options.arguments
+
+    def test_input_coalescing_optin_without_manifest(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_INPUT_COALESCING", "1")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=[])
+        assert "--stealth-input-coalescing" not in options.arguments
+
+    def test_input_coalescing_optin_stealth_off(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_INPUT_COALESCING", "1")
+        options = self._options(monkeypatch, stealth_mode="off", custom=True, patches=["input-coalescing"])
+        assert "--stealth-input-coalescing" not in options.arguments
+
+    def test_input_coalescing_optin_omit_flags(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_INPUT_COALESCING", "1")
+        monkeypatch.setenv("STEALTH_OMIT_FLAGS", "stealth-input-coalescing")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-coalescing"])
+        assert "--stealth-input-coalescing" not in options.arguments
+
+    @pytest.mark.parametrize("value", ["true", "on", "TRUE"])
+    def test_input_coalescing_optin_variants(self, monkeypatch, value):
+        monkeypatch.setenv("STEALTH_INPUT_COALESCING", value)
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-coalescing"])
+        assert "--stealth-input-coalescing" in options.arguments
+
+    @pytest.mark.parametrize("value", ["0", "false", "off", ""])
+    def test_input_coalescing_non_optin_values(self, monkeypatch, value):
+        monkeypatch.setenv("STEALTH_INPUT_COALESCING", value)
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-coalescing"])
+        assert "--stealth-input-coalescing" not in options.arguments
+
     def test_input_fidelity_on_by_default(self, monkeypatch):
         monkeypatch.delenv("STEALTH_INPUT_FIDELITY", raising=False)
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-fidelity"])

@@ -174,6 +174,11 @@ PEF_SNIPPET = textwrap.dedent(
       UIEventWithKeyState::SetFromWebInputEventModifiers(
           pointer_event_init,
           static_cast<WebInputEvent::Modifiers>(web_pointer_event.GetModifiers()));
+      if (type == event_type_names::kPointermove ||
+          type == event_type_names::kPointerrawupdate) {
+        coalesced_pointer_events = CreateEventSequence(
+            web_pointer_event, pointer_event_init, coalesced_events, view);
+      }
     }
     }
     """
@@ -1281,3 +1286,63 @@ def test_list_generated_files_excludes_tracked(fpn_tree):
     applier.list_files_only = True
     applier._patch_fingerprint_noise()
     assert applier.generated_files == [FPN_HDR_REL]
+
+
+# ---------------------------------------------------------------------------
+# Patch 22 (input coalescing, issue #195 Layer 3) tests
+# ---------------------------------------------------------------------------
+
+
+def _run_coalescing():
+    """Apply fidelity first (its forwarding line is the coalescing needle's
+    anchor), then coalescing - mirroring the real sequence."""
+    applier = apply_module.PatchApplier()
+    applier._patch_input_fidelity()
+    applier._patch_input_coalescing()
+    return applier
+
+
+def test_input_coalescing_applies_cleanly(fidelity_tree):
+    applier = _run_coalescing()
+    assert not applier.errors
+
+
+def test_input_coalescing_forwards_switch(fidelity_tree):
+    _run_coalescing()
+    out = (fidelity_tree / RPH_REL).read_text()
+    assert '"stealth-input-coalescing",' in out
+    # inserted between no-media-devices and input-fidelity: the adjacency no
+    # downstream forwarding needle spans
+    assert (
+        out.index('"stealth-no-media-devices",')
+        < out.index('"stealth-input-coalescing",')
+        < out.index('"stealth-input-fidelity",')
+    )
+
+
+def test_input_coalescing_generates_header(fidelity_tree):
+    _run_coalescing()
+    header = fidelity_tree / "third_party/blink/renderer/platform/stealth_coalescing.h"
+    assert header.exists()
+    content = header.read_text()
+    assert "SuperFastHash" in content
+    assert "stealth-input-coalescing" in content
+
+
+def test_input_coalescing_fabrication_injection(fidelity_tree):
+    _run_coalescing()
+    out = (fidelity_tree / PEF_REL).read_text()
+    assert "stealth_coalescing::Fabricate(" in out
+    assert "stealth_coalescing::Enabled()" in out
+    # fabricated entries go before the real event's trailing entry
+    assert "fabricated_coalesced.push_back(e);" in out
+    # the stock path still passes the original vector when disabled
+    assert "*effective_coalesced" in out
+    assert '&coalesced_events' in out
+    # include landed
+    assert '#include "third_party/blink/renderer/platform/stealth_coalescing.h"' in out
+
+
+def test_input_coalescing_in_patch_ids():
+    ids = apply_module._patch_ids()
+    assert "input-coalescing" in ids

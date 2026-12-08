@@ -620,6 +620,21 @@ def _custom_chromium_launch_args(
         fidelity_env = os.environ.get("STEALTH_INPUT_FIDELITY", "").strip().lower()
         if fidelity_env not in ("0", "false", "off") and _custom_chromium_has_patch("input-fidelity"):
             stealth_switches.append("--stealth-input-fidelity")
+        # Patch 22 is opt-in experimental (issue #195 Layer 3): fabricated
+        # coalesced-event batches are injected into pages and therefore the
+        # riskiest input surface - a construction bug breaks application
+        # behavior in ways readback noise never could. Stock CDP input
+        # yields getCoalescedEvents().length == 1 on every move while real
+        # hardware at 125-1000Hz polling always coalesces several per frame,
+        # so the singleton batch is a hard automation signal; the reference
+        # binary fabricates batches natively. STEALTH_INPUT_COALESCING=1
+        # enables; unset/off leaves the stock singleton shape.
+        # STEALTH_OMIT_FLAGS works as a secondary kill switch. Requires the
+        # master profile seed (batch derivation is seed-keyed); without one
+        # the renderer keeps fabrication off on its own.
+        coalescing_env = os.environ.get("STEALTH_INPUT_COALESCING", "").strip().lower()
+        if coalescing_env in ("1", "true", "on") and _custom_chromium_has_patch("input-coalescing"):
+            stealth_switches.append("--stealth-input-coalescing")
         # Patch 17 is opt-in experimental like the input patches. The value
         # is parameterized: a positive integer is passed through as MiB,
         # "1"/"true" passes the bare switch so the binary applies its

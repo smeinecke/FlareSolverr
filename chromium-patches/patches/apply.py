@@ -33,6 +33,7 @@ PATCH_IDS = [
     "chromedriver-cdc-removal",  # Patch 12: remove window.cdc_* injection
     "input-timing",  # Patch 15: CDP input timestamp perturbation (opt-in)
     "input-fidelity",  # Patch 16: input fidelity fixes (opt-in)
+    "input-coalescing",  # Patch 22: coalesced-event fabrication (opt-in, issue #195 L3)
     "storage-quota",  # Patch 17: storage quota normalization (opt-in)
     "screen-avail",  # Patch 18: screen.availWidth/availHeight work-area override
     "net-timing",  # Patch 19: resource-timing DNS synthesis (opt-in)
@@ -785,6 +786,7 @@ class PatchApplier:
 
         self._patch_input_timing()
         self._patch_input_fidelity()
+        self._patch_input_coalescing()
         self._patch_storage_quota()
         self._patch_screen_avail()
         self._patch_net_timing()
@@ -986,6 +988,97 @@ class PatchApplier:
                 "  }"
             ),
             "mask kFromDebugger in PointerEventFactory::Create with --stealth-input-fidelity",
+        )
+
+    def _patch_input_coalescing(self) -> None:
+        # ------------------------------------------------------------------
+        # Patch 22 (opt-in): coalesced-event fabrication reproducing the
+        # reference binary's PointerEventFactory::Create patch (issue #195
+        # Layer 3), gated on --stealth-input-coalescing.
+        #
+        # Stock CDP input always yields getCoalescedEvents().length == 1
+        # (the WebCoalescedInputEvent constructor seeds the list with the
+        # event itself and no queue coalescing ever happens for
+        # one-at-a-time CDP dispatch). Real hardware at 125-1000Hz polling
+        # coalesces several moves per 60Hz frame, so a singleton batch on
+        # every move is a hard automation signal no timestamp jitter can
+        # fix. The patch fabricates a deterministic interior batch per
+        # pointermove: 3-5 total entries, positions lerp-interpolated
+        # along the previous->current movement vector with +-0.15px
+        # per-axis jitter, timestamps spread backwards inside the prior
+        # 16ms frame, seeded from the master profile seed so batches are
+        # deterministic per identity per movement. Fabricated entries are
+        # copies of the real event with only position/timestamp overridden,
+        # inserted before the real event's own entry - the list shape is
+        # indistinguishable from hardware coalescing.
+        # ------------------------------------------------------------------
+        print("Patch 22: coalesced-event fabrication with --stealth-input-coalescing")
+
+        # Forward the switch to renderer processes (the factory lives in
+        # blink, renderer-side).
+        self.patch(
+            "content/browser/renderer_host/render_process_host_impl.cc",
+            # Insert between no-media-devices and input-fidelity: no other
+            # forwarding needle spans that adjacency, while needles downstream
+            # (storage-quota, profile-seed) DO depend on input-fidelity
+            # staying adjacent to the blank line before the switches entry.
+            ('      "stealth-no-media-devices",\n      "stealth-input-fidelity",\n\n      switches::kWebRtcMaxCaptureFramerate,'),
+            ('      "stealth-no-media-devices",\n      "stealth-input-coalescing",\n      "stealth-input-fidelity",\n\n      switches::kWebRtcMaxCaptureFramerate,'),
+            "forward stealth-input-coalescing to renderer process command line",
+        )
+
+        # Generated helper header (same mechanism as stealth_noise.h).
+        header_path = "third_party/blink/renderer/platform/stealth_coalescing.h"
+        header_content = open(
+            pathlib.Path(__file__).parent / "stealth_coalescing.h"
+        ).read()
+        self.write_file(header_path, header_content, "generate stealth coalescing helper header")
+
+        self.add_include(
+            "third_party/blink/renderer/core/events/pointer_event_factory.cc",
+            '#include "third_party/blink/renderer/platform/stealth_coalescing.h"',
+        )
+
+        # Fabricate the interior batch before the coalesced sequence is
+        # built. The vector is const&, so a merged copy is assembled only
+        # when the switch is active; the stock path passes the original
+        # reference through unchanged.
+        self.patch(
+            "third_party/blink/renderer/core/events/pointer_event_factory.cc",
+            (
+                "  if (type == event_type_names::kPointermove ||\n"
+                "      type == event_type_names::kPointerrawupdate) {\n"
+                "    coalesced_pointer_events = CreateEventSequence(\n"
+                "        web_pointer_event, pointer_event_init, coalesced_events, view);\n"
+                "  }"
+            ),
+            (
+                "  if (type == event_type_names::kPointermove ||\n"
+                "      type == event_type_names::kPointerrawupdate) {\n"
+                "    Vector<WebPointerEvent> fabricated_coalesced;\n"
+                "    const Vector<WebPointerEvent>* effective_coalesced =\n"
+                "        &coalesced_events;\n"
+                "    if (stealth_coalescing::Enabled()) {\n"
+                "      // Layer-3 fabrication (issue #195): CDP input never\n"
+                "      // produces multi-entry coalesced batches, but real\n"
+                "      // hardware at 125-1000Hz polling always does. Insert\n"
+                "      // deterministic interior entries before the real\n"
+                "      // event's own trailing entry.\n"
+                "      stealth_coalescing::Fabricate(\n"
+                "          web_pointer_event,\n"
+                "          GetLastPointerPosition(pointer_event_init->pointerId(),\n"
+                "                                 web_pointer_event, event_type),\n"
+                "          fabricated_coalesced);\n"
+                "      for (const auto& e : coalesced_events) {\n"
+                "        fabricated_coalesced.push_back(e);\n"
+                "      }\n"
+                "      effective_coalesced = &fabricated_coalesced;\n"
+                "    }\n"
+                "    coalesced_pointer_events = CreateEventSequence(\n"
+                "        web_pointer_event, pointer_event_init, *effective_coalesced, view);\n"
+                "  }"
+            ),
+            "fabricate coalesced batch in PointerEventFactory::Create with --stealth-input-coalescing",
         )
 
     def _patch_screen_avail(self) -> None:
