@@ -671,7 +671,17 @@ def _custom_chromium_launch_args(
         # secondary kill switch. Manifest-gated so older binaries deploy
         # safely; without a seed the native side keeps noise off on its own.
         noise_env = os.environ.get("STEALTH_NOISE", "").strip().lower()
-        if noise_env not in ("0", "false", "off") and _custom_chromium_has_patch("fingerprint-noise"):
+        # Default-on keys on the v2 construction marker, not the base patch:
+        # v1 binaries carry content-blind noise that readback-analysis
+        # detectors identify statically, so noise must NOT activate by
+        # default there. Explicit STEALTH_NOISE=1 remains as the opt-in
+        # escape hatch for v1 binaries (documented detectable tradeoff).
+        noise_supported = _custom_chromium_has_patch("fingerprint-noise")
+        noise_default = _custom_chromium_has_patch("fingerprint-noise-v2")
+        noise_on = noise_env in ("1", "true", "on") or (
+            noise_env not in ("0", "false", "off") and noise_default
+        )
+        if noise_on and noise_supported:
             stealth_switches.append("--stealth-noise")
         for switch in stealth_switches:
             name = switch.lstrip("-").split("=", 1)[0]
