@@ -102,20 +102,25 @@ class _ProbeServer:
 class _RawCdpBrowser:
     """Fresh browser driven over the raw CDP websocket."""
 
-    def __init__(self):
+    def __init__(self, extra_args=None):
         self.chrome = _chrome_exe()
         self.profile_dir = tempfile.mkdtemp()
-        args = [
-            self.chrome,
-            "--headless=new",
-            "--no-sandbox",
-            "--no-first-run",
-            "--disable-dev-shm-usage",
-            f"--user-data-dir={self.profile_dir}",
-            "--remote-debugging-port=0",
-            "--remote-allow-origins=*",
-            "about:blank",
-        ]
+        args = (
+            [
+                self.chrome,
+                "--headless=new",
+                "--no-sandbox",
+                "--no-first-run",
+                "--disable-dev-shm-usage",
+                f"--user-data-dir={self.profile_dir}",
+                "--remote-debugging-port=0",
+                "--remote-allow-origins=*",
+            ]
+            + list(extra_args or [])
+            + [
+                "about:blank",
+            ]
+        )
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port_file = os.path.join(self.profile_dir, "DevToolsActivePort")
         debug_port = None
@@ -337,6 +342,143 @@ class TestInputCoalescedContract(unittest.TestCase):
         # chromedriver drag: movement deltas must be nonzero along the gesture
         deltas = [(e["movementX"], e["movementY"]) for e in drag_moves]
         self.assertTrue(any(abs(dx) > 0 or abs(dy) > 0 for dx, dy in deltas), "drag moves must carry movement deltas")
+
+
+class TestInputCoalescingFabrication(unittest.TestCase):
+    """Layer-3 fabrication validation (issue #195): with the opt-in arm
+    enabled, every pointermove must carry a hardware-shaped batch. Judged on
+    the reference spec's measurable invariants plus oracle-exact positions
+    where the screen/widget offset permits prediction."""
+
+    @classmethod
+    def setUpClass(cls):
+        from flaresolverr import utils
+
+        if not utils._custom_chromium_has_patch("input-coalescing"):
+            raise unittest.SkipTest("binary does not advertise input-coalescing")
+
+    SEED = "12345"
+
+    def _launch(self):
+        return _RawCdpBrowser(
+            extra_args=[
+                "--stealth-input-coalescing",
+                f"--stealth-profile-seed={self.SEED}",
+            ]
+        )
+
+    def _capture(self, browser, moves):
+        with _ProbeServer() as server:
+            browser.navigate(f"http://127.0.0.1:{server.port}/probe.html")
+            browser.cmd("Runtime.evaluate", {"expression": "window.log = []"})
+            for x, y in moves:
+                browser.cmd("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+                time.sleep(0.05)
+            time.sleep(0.3)
+            return browser.eval_json("JSON.stringify(window.log)")
+
+    def test_fabricated_batch_shape(self):
+        browser = self._launch()
+        try:
+            log = self._capture(browser, [(100, 100), (110, 100), (120, 100), (130, 100)])
+        finally:
+            browser.close()
+        moves = [e for e in log if e["type"] == "pointermove"]
+        self.assertGreaterEqual(len(moves), 3, "moves missing")
+        for e in moves[1:]:  # skip the first positioning move
+            count = e["coalescedCount"]
+            self.assertIsNotNone(count)
+            self.assertIn(
+                count,
+                (3, 4, 5),
+                f"batch count {count} outside the reference 3..5 shape",
+            )
+            entries = e["coalesced"]
+            # last entry coincides with the dispatched event - the real one
+            last = entries[-1]
+            self.assertAlmostEqual(last["x"], e["x"], places=4)
+            self.assertAlmostEqual(last["y"], e["y"], places=4)
+            self.assertAlmostEqual(last["ts"], e["ts"], places=3)
+            # timestamps strictly ascending, interior entries inside the
+            # prior 16ms frame (100us timestamp clamping tolerated)
+            for k in range(len(entries) - 1):
+                self.assertLessEqual(
+                    entries[k]["ts"],
+                    entries[k + 1]["ts"] + 1e-9,
+                    "coalesced timestamps must ascend",
+                )
+            for interior in entries[:-1]:
+                back_ms = e["ts"] - interior["ts"]
+                self.assertGreater(back_ms, 0.05, "interior entry not in the past")
+                self.assertLess(back_ms, 16.5, "interior entry beyond the prior frame")
+            self.assertTrue(e["isTrusted"])
+
+    def test_positions_lerp_bounded(self):
+        browser = self._launch()
+        try:
+            log = self._capture(browser, [(100, 200), (160, 200), (220, 200)])
+        finally:
+            browser.close()
+        moves = [e for e in log if e["type"] == "pointermove"]
+        # pure horizontal 60px moves: entries must sit on the lerp line
+        # within jitter bounds (+-0.15px plus fp slack)
+        for e in moves[1:]:
+            for interior in e["coalesced"][:-1]:
+                self.assertAlmostEqual(interior["y"], 200.0, delta=0.16)
+                self.assertLess(abs(interior["x"] - e["x"]), 60.0)
+
+    def test_stationary_pointer_batch(self):
+        browser = self._launch()
+        try:
+            log = self._capture(browser, [(300, 300), (300, 300)])
+        finally:
+            browser.close()
+        moves = [e for e in log if e["type"] == "pointermove"]
+        e = moves[-1]
+        if e["coalescedCount"] and e["coalescedCount"] > 1:
+            for interior in e["coalesced"][:-1]:
+                # degenerate movement vector: jitter-only spread
+                self.assertAlmostEqual(interior["x"], 300.0, delta=0.16)
+                self.assertAlmostEqual(interior["y"], 300.0, delta=0.16)
+
+    def test_same_seed_replay_deterministic(self):
+        logs = []
+        for _ in range(2):
+            browser = self._launch()
+            try:
+                logs.append(self._capture(browser, [(100, 100), (150, 140), (200, 180)]))
+            finally:
+                browser.close()
+
+        def shape(log):
+            return [(e["coalescedCount"], [(c["x"], c["y"]) for c in (e["coalesced"] or [])]) for e in log if e["type"] == "pointermove"]
+
+        self.assertEqual(shape(logs[0]), shape(logs[1]), "same-seed replay must be byte-identical")
+
+    def test_cross_seed_varies(self):
+        shapes = []
+        for seed in ("12345", "54321"):
+            browser = _RawCdpBrowser(extra_args=["--stealth-input-coalescing", f"--stealth-profile-seed={seed}"])
+            try:
+                log = self._capture(browser, [(100, 100), (150, 140), (200, 180), (250, 220), (300, 260)])
+            finally:
+                browser.close()
+            shapes.append(
+                [(e["coalescedCount"], [(round(c["x"], 4), round(c["y"], 4)) for c in (e["coalesced"] or [])]) for e in log if e["type"] == "pointermove"]
+            )
+        self.assertNotEqual(shapes[0], shapes[1], "distinct seeds must not collapse to identical batches")
+
+    def test_off_by_default_stock_shape(self):
+        # without the opt-in the stock singleton shape must persist
+        browser = _RawCdpBrowser(extra_args=[f"--stealth-profile-seed={self.SEED}"])
+        try:
+            log = self._capture(browser, [(100, 100), (110, 100)])
+        finally:
+            browser.close()
+        moves = [e for e in log if e["type"] == "pointermove"]
+        counts = [e["coalescedCount"] for e in moves if e["coalescedCount"] is not None]
+        self.assertTrue(counts, "no moves captured")
+        self.assertTrue(all(c == 1 for c in counts), f"stock shape broken: {counts}")
 
 
 if __name__ == "__main__":
