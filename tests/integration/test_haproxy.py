@@ -333,6 +333,9 @@ class TestHAProxyFlareSolverrEndToEnd(unittest.TestCase):
     def _create_session(self, session_id=None):
         return self._post("/v1/sessions/create", {}, session=session_id)
 
+    def _eval_script(self, session_id, script):
+        return self._post("/v1/sessions/eval", {"script": script}, session=session_id)
+
     def _health_owner(self, session_id):
         res = requests.get(
             f"{self.base}/health",
@@ -413,6 +416,51 @@ class TestHAProxyFlareSolverrEndToEnd(unittest.TestCase):
         for _ in range(3):
             self.assertEqual(self._health_owner(fs1), "fs1")
             self.assertEqual(self._health_owner(fs2), "fs2")
+
+    def test_owner_sessions_keep_distinct_browser_state(self):
+        ids = {
+            "fs1": self._explicit_id("fs1", 201),
+            "fs2": self._explicit_id("fs2", 202),
+        }
+        created = []
+        try:
+            for owner, session_id in ids.items():
+                create = self._create_session(session_id)
+                self.assertEqual(create.status_code, 200, create.text)
+                created.append(session_id)
+
+                navigate = self._post(
+                    "/v1/request/get",
+                    {"cmd": "request.get", "url": "https://example.com", "maxTimeout": 30000},
+                    session=session_id,
+                )
+                self.assertEqual(navigate.status_code, 200, navigate.text)
+
+                marker = f"browser-state-{owner}"
+                script = "localStorage.setItem('haproxyOwnerState', " + json.dumps(marker) + "); return localStorage.getItem('haproxyOwnerState');"
+                write = self._eval_script(session_id, script)
+                self.assertEqual(write.status_code, 200, write.text)
+                self.assertEqual(write.json().get("solution", {}).get("evalResult"), marker)
+
+                # Navigate the same browser again before reading the value back.
+                # A silently replaced browser on the wrong backend would have no
+                # session at all; a fresh browser on the right backend would have
+                # no localStorage value.
+                navigate = self._post(
+                    "/v1/request/get",
+                    {"cmd": "request.get", "url": "https://example.com/?again", "maxTimeout": 30000},
+                    session=session_id,
+                )
+                self.assertEqual(navigate.status_code, 200, navigate.text)
+
+            for owner, session_id in ids.items():
+                expected = f"browser-state-{owner}"
+                read = self._eval_script(session_id, "return localStorage.getItem('haproxyOwnerState');")
+                self.assertEqual(read.status_code, 200, read.text)
+                self.assertEqual(read.json().get("solution", {}).get("evalResult"), expected)
+        finally:
+            for session_id in created:
+                self._delete_session(session_id)
 
     def test_unknown_owner_is_rejected_at_proxy(self):
         res = requests.get(
