@@ -167,23 +167,22 @@ class TestGetFaults:
             calls.append(1)
             return drivers[len(calls) - 1]
 
-        destroyed: list[str] = []
         monkeypatch.setattr(sessions.utils, "get_webdriver", next_driver)
         monkeypatch.setattr(sessions.utils, "_cleanup_orphaned_temp_dirs", lambda: None)
         monkeypatch.setattr(sessions, "_ensure_process_dead", lambda _pid: None)
         monkeypatch.setattr(utils.os, "waitpid", lambda *_a: (_ for _ in ()).throw(ChildProcessError()))
 
         storage = sessions.SessionsStorage()
-        orig_destroy = storage.destroy
-        monkeypatch.setattr(storage, "destroy", lambda sid: destroyed.append(sid) or orig_destroy(sid))
 
         s1, _ = storage.get("s1", ttl=timedelta(seconds=60))
         assert calls == [1]
-        # Force expiry, then get with a ttl -> must destroy + recreate
+        # Force expiry, then get with a ttl -> must retire + recreate + close
         s1.created_at = s1.created_at - timedelta(hours=2)
-        s2, _fresh = storage.get("s1", ttl=timedelta(seconds=60))
+        s2, fresh = storage.get("s1", ttl=timedelta(seconds=60))
         assert calls == [1, 1]
-        assert destroyed == ["s1"], "expired session must be destroyed before recreation"
+        assert fresh
+        assert s1.retired
+        assert drivers[0].quitted == 1
         assert s2.driver is drivers[1]
 
 

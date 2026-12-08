@@ -168,6 +168,66 @@ class TestSessionLocking:
         assert session.lock.acquire(blocking=False)
         session.lock.release()
 
+    def test_force_new_close_does_not_deadlock_against_live_lock_validation(self, monkeypatch):
+        """Rotation closes the retired driver after releasing the storage lock.
+
+        A request thread may hold the session lock while validating storage,
+        so rotation must not hold the storage lock while waiting for that
+        session lock. The close hook makes the overlapping-lock scenario
+        deterministic instead of dependent on thread scheduling.
+        """
+        monkeypatch.setattr(
+            sessions.utils,
+            "get_webdriver",
+            lambda _proxy, stealth_mode=None, logging_prefs=None, for_session=False: DummyDriver(),
+        )
+        monkeypatch.setattr(sessions.utils, "PLATFORM_VERSION", "posix")
+        monkeypatch.setattr(sessions.utils, "_cleanup_orphaned_temp_dirs", lambda: None)
+
+        storage = sessions.SessionsStorage()
+        session, _ = storage.create("rotation-deadlock")
+        requester_has_session = threading.Event()
+        close_started = threading.Event()
+        errors = []
+
+        original_close = storage._close_session_object
+
+        def close_wrapper(session_to_close):
+            close_started.set()
+            original_close(session_to_close)
+
+        monkeypatch.setattr(storage, "_close_session_object", close_wrapper)
+
+        def requester():
+            try:
+                session.lock.acquire()
+                requester_has_session.set()
+                assert close_started.wait(1)
+                with storage._lock:
+                    # Simulates the post-acquisition live-entry check in the service.
+                    pass
+                session.lock.release()
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        def rotator():
+            try:
+                storage.create("rotation-deadlock", force_new=True)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        request_thread = threading.Thread(target=requester)
+        rotate_thread = threading.Thread(target=rotator)
+        request_thread.start()
+        assert requester_has_session.wait(1)
+        rotate_thread.start()
+        request_thread.join(2)
+        rotate_thread.join(2)
+
+        assert not request_thread.is_alive()
+        assert not rotate_thread.is_alive()
+        assert errors == []
+
 
 class TestSessionsStorageWithLocking:
     """Tests for SessionsStorage integration with locking."""
@@ -218,11 +278,7 @@ class TestSessionLockIntegration:
         """
 
         # Mock the webdriver creation
-        monkeypatch.setattr(
-            sessions.utils,
-            "get_webdriver",
-            lambda _proxy, stealth_mode=None, logging_prefs=None, for_session=False: mock_webdriver
-        )
+        monkeypatch.setattr(sessions.utils, "get_webdriver", lambda _proxy, stealth_mode=None, logging_prefs=None, for_session=False: mock_webdriver)
         monkeypatch.setattr(sessions.utils, "PLATFORM_VERSION", "posix")
 
         storage = sessions.SessionsStorage()
@@ -254,11 +310,7 @@ class TestSessionLockIntegration:
         session.lock = LockWrapper(original_lock)
 
         # Create request with session
-        req = V1RequestBase({
-            "cmd": "request.get",
-            "url": "http://example.com",
-            "session": "integration-test"
-        })
+        req = V1RequestBase({"cmd": "request.get", "url": "http://example.com", "session": "integration-test"})
 
         # Verify lock was used (we can't easily call _resolve_challenge without
         # full selenium setup, but we verify the session has proper locking setup)
