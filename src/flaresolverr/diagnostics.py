@@ -397,6 +397,16 @@ NOISE_PROBE_SCRIPT = r"""
     // Tiny readback below the 8x8 noise gate.
     const tiny = ctx.getImageData(0, 0, 4, 4);
     out.canvas_tiny = b64(new Uint8Array(tiny.data.buffer.slice(0)));
+    // Solid-fill exactness probe (v2): uniform content must round-trip
+    // bit-exact - real hardware has zero variance there, so any deviation
+    // is proof of manipulation to readback-analysis detectors.
+    const sv = document.createElement('canvas');
+    sv.width = W; sv.height = H;
+    const sctx = sv.getContext('2d', { willReadFrequently: true });
+    sctx.fillStyle = 'rgb(63,123,200)';
+    sctx.fillRect(0, 0, W, H);
+    const solid = sctx.getImageData(0, 0, W, H);
+    out.canvas_solid = b64(new Uint8Array(solid.data.buffer.slice(0)));
 
     // --- toDataURL roundtrip --------------------------------------------
     // PNG is lossless: decode the export into a second canvas and read it
@@ -432,6 +442,15 @@ NOISE_PROBE_SCRIPT = r"""
     out.rect = { x: r.x, y: r.y, width: r.width, height: r.height };
     const rl = div.getClientRects()[0];
     out.rect_list = rl ? { x: rl.x, y: rl.y, width: rl.width, height: rl.height } : null;
+    // Fractionally positioned element (v2): positions carrying a natural
+    // fractional part are the noise surface; integer positions above must
+    // stay exact.
+    const fdiv = document.createElement('div');
+    fdiv.style.cssText =
+      'position:absolute;left:437.5px;top:271.25px;width:200px;height:100px;margin:0;padding:0;border:0';
+    document.body.appendChild(fdiv);
+    const fr = fdiv.getBoundingClientRect();
+    out.rect_frac = { x: fr.x, y: fr.y, width: fr.width, height: fr.height };
     // Detached element: no layout box, must stay exactly zero.
     const detached = document.createElement('div');
     const dr = detached.getBoundingClientRect();
@@ -477,17 +496,53 @@ NOISE_PROBE_SCRIPT = r"""
     src.start();
     const rendered2 = await actx2.startRendering();
     out.audio_hot = b64(new Uint8Array(rendered2.getChannelData(0).buffer.slice(0)));
+    // Moderate constant content (v2): nonzero samples must carry noise;
+    // constant DC renders exactly on real hardware too, but the v2 spec
+    // keeps noise on nonzero content for naive-hash linkability breaking.
+    const actx3 = new OfflineAudioContext(1, 64, SR);
+    const srcBuf3 = actx3.createBuffer(1, 64, SR);
+    const ch3 = srcBuf3.getChannelData(0);
+    for (let i = 0; i < 64; i++) ch3[i] = 0.3;
+    const src3 = actx3.createBufferSource();
+    src3.buffer = srcBuf3;
+    src3.connect(actx3.destination);
+    src3.start();
+    const rendered3 = await actx3.startRendering();
+    out.audio_dc = b64(new Uint8Array(rendered3.getChannelData(0).buffer.slice(0)));
 
     // --- WebGL readPixels ---------------------------------------------------
     const wgl = document.createElement('canvas');
     wgl.width = W; wgl.height = H;
     const gl = wgl.getContext('webgl');
     if (gl) {
-      gl.clearColor(0, 0, 0, 0);
+      // Two-tone scissored clear (v2): a uniform clear is correctly unnoised
+      // under content-aware gating, so the noise validation needs an edge.
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(0, 0, W / 2, H);
+      gl.clearColor(0.2, 0.4, 0.6, 1.0);
       gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.scissor(W / 2, 0, W / 2, H);
+      gl.clearColor(0.8, 0.2, 0.35, 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.disable(gl.SCISSOR_TEST);
       const px = new Uint8Array(W * H * 4);
       gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
       out.webgl_read = b64(px);
+      // Uniform-clear exactness probe: re-clear the whole buffer one color.
+      gl.clearColor(0.3, 0.5, 0.7, 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const unif = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, unif);
+      out.webgl_uniform = b64(unif);
+      // restore the two-tone content for the guard-body probe below
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(0, 0, W / 2, H);
+      gl.clearColor(0.2, 0.4, 0.6, 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.scissor(W / 2, 0, W / 2, H);
+      gl.clearColor(0.8, 0.2, 0.35, 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.disable(gl.SCISSOR_TEST);
       // Sentinel test: noise must respect the view offset - bytes before
       // and after the target region carry a sentinel pattern.
       const GUARD = 64;

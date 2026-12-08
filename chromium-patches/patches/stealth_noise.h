@@ -15,6 +15,7 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_STEALTH_NOISE_H_
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_STEALTH_NOISE_H_
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -241,12 +242,43 @@ inline void NoisePixels(uint8_t* data,
   }
   const std::string& seed = Seed();
   const uint32_t lo = Lo32(CityHash64(seed + "_pos"));
-  const uint64_t iterations = pixel_count < 10 ? pixel_count : 10;
-  for (uint32_t i = 0; i < iterations; ++i) {
+  // Content-adaptive density (Patch 21 v2): candidates draw until 10 pixels
+  // have been noised or 40 draws are exhausted. Uniform content stays exact
+  // (every candidate flat), dense texture behaves like the v1 fixed count,
+  // mixed content noise concentrates at edges - the natural rasterizer
+  // variance distribution.
+  const uint64_t max_draws = pixel_count < 40 ? pixel_count : 40;
+  uint32_t applied = 0;
+  for (uint32_t i = 0; i < max_draws && applied < 10; ++i) {
     const uint32_t d = NoiseStep(i, lo);
     const uint64_t pos = d % pixel_count;
     const uint64_t x = pos % static_cast<uint64_t>(width);
     const uint64_t y = pos / static_cast<uint64_t>(width);
+    // Content-aware gate (Patch 21 v2): skip perfectly flat positions. Real
+    // rasterizer variance concentrates at content edges; flat regions render
+    // bit-identically on every machine, so a deviation inside one is proof
+    // of manipulation, not hardware noise. A fully uniform readback (solid
+    // fill) therefore round-trips exactly, matching genuine hardware.
+    const uint8_t* center = data + y * row_bytes + x * 4;
+    bool flat = true;
+    for (int n = 0; n < 4 && flat; ++n) {
+      const int64_t nx = static_cast<int64_t>(x) + (n == 0 ? -1 : n == 1 ? 1 : 0);
+      const int64_t ny = static_cast<int64_t>(y) + (n == 2 ? -1 : n == 3 ? 1 : 0);
+      if (nx < 0 || ny < 0 || nx >= width || ny >= height) {
+        continue;
+      }
+      const uint8_t* npx = data + ny * row_bytes + nx * 4;
+      for (int c = 0; c < 4; ++c) {
+        if (npx[c] != center[c]) {
+          flat = false;
+          break;
+        }
+      }
+    }
+    if (flat) {
+      continue;
+    }
+    ++applied;
     const uint64_t h2 = CityHash64(seed + "_" + std::to_string(x) + "_" +
                                    std::to_string(y));
     uint8_t* px = data + y * row_bytes + x * 4;
@@ -270,27 +302,40 @@ inline double MeasureTextFactor() {
   return factor;
 }
 
-// Per-seed constant subpixel shift for getBoundingClientRect/getClientRects
-// x/y reporting: units in {-4..-1,+1..+4} (never zero), shift = units/64 px.
-// Computed per call - the hash input is seed-only, so this is behaviorally
-// identical to the reference's per-Document cached value.
-inline void RectShiftPx(double& dx, double& dy) {
+// Subpixel shift for getBoundingClientRect/getClientRects x/y reporting,
+// v2 content-aware: positions that are exact integers on both axes stay
+// exact (integer-positioned elements are exactly integer on real hardware -
+// an invented fractional part is impossible naturally), and the shift is
+// keyed per position instead of per seed alone, so independent elements no
+// longer share one uniform offset. Units in {-4..-1,+1..+4} (never zero),
+// shift = units/64 px.
+inline void RectShiftPx(double orig_x,
+                        double orig_y,
+                        double& dx,
+                        double& dy) {
   dx = 0.0;
   dy = 0.0;
   if (!Enabled()) {
     return;
   }
-  const uint64_t vx = CityHash64(Seed() + "offset_x") & 7;
-  const uint64_t vy = CityHash64(Seed() + "offset_y") & 7;
+  if (orig_x == floor(orig_x) && orig_y == floor(orig_y)) {
+    return;
+  }
+  const std::string pos_key = "_" + std::to_string(static_cast<int64_t>(floor(orig_x))) +
+                              "_" + std::to_string(static_cast<int64_t>(floor(orig_y)));
+  const uint64_t vx = CityHash64(Seed() + "offset_x" + pos_key) & 7;
+  const uint64_t vy = CityHash64(Seed() + "offset_y" + pos_key) & 7;
   const double ux = static_cast<double>(vx) + (vx >= 4 ? 1.0 : 0.0) - 4.0;
   const double uy = static_cast<double>(vy) + (vy >= 4 ? 1.0 : 0.0) - 4.0;
   dx = ux / 64.0;
   dy = uy / 64.0;
 }
 
-// Per-sample additive noise, +-5e-6 range, clamped to [-1, 1]. Applied
-// unconditionally including digital silence (deliberate reference tradeoff).
-// The index restarts at zero for each channel.
+// Per-sample additive noise, +-5e-6 range, clamped to [-1, 1]. Samples
+// that are exactly zero stay exactly zero (Patch 21 v2): digital silence
+// renders bit-identically on every real machine, so nonzero output in
+// silence is proof of manipulation. The index restarts at zero for each
+// channel and advances over all samples, noisy or not.
 inline void NoiseAudio(float* data, size_t len) {
   if (!Enabled()) {
     return;
@@ -298,6 +343,9 @@ inline void NoiseAudio(float* data, size_t len) {
   const uint32_t lo = Lo32(CityHash64(Seed() + "audio"));
   for (size_t i = 0; i < len; ++i) {
     const uint32_t d = NoiseStep(static_cast<uint32_t>(i), lo);
+    if (data[i] == 0.0f) {
+      continue;
+    }
     const float noise =
         (static_cast<float>(d) * 2.3283064365386962890625e-10f - 0.5f) * 1e-5f;
     const float v = data[i] + noise;

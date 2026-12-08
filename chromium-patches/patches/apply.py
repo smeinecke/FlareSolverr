@@ -44,6 +44,11 @@ PATCH_IDS = [
 def _patch_ids() -> list[str]:
     """Effective patch IDs, adjusted for build variants."""
     ids = list(PATCH_IDS)
+    # Construction-version marker: this apply.py generates the content-aware
+    # v2 noise (issue #204). v1 binaries carry only "fingerprint-noise"; the
+    # integration harness gates v2-strict assertions on the v2 marker so
+    # pre-refresh production binaries skip instead of failing.
+    ids.append("fingerprint-noise-v2")
     if os.environ.get("FLARESOLVERR_WEBDRIVER_ABSENT_PROPERTY") == "1":
         # Patch 2 ablation variant: navigator.webdriver absent (undefined)
         # instead of present-but-false. The absent shape is a detection tell —
@@ -2099,7 +2104,8 @@ class PatchApplier:
                 "  // display:none) and must stay exact.\n"
                 "  if (stealth_noise::Enabled() && stealth_rect != gfx::RectF()) {\n"
                 "    double stealth_dx = 0.0, stealth_dy = 0.0;\n"
-                "    stealth_noise::RectShiftPx(stealth_dx, stealth_dy);\n"
+                "    stealth_noise::RectShiftPx(stealth_rect.x(), stealth_rect.y(),\n"
+                "                               stealth_dx, stealth_dy);\n"
                 "    stealth_rect.Offset(static_cast<float>(stealth_dx),\n"
                 "                        static_cast<float>(stealth_dy));\n"
                 "  }\n"
@@ -2125,11 +2131,12 @@ class PatchApplier:
                 "    GetDocument().AdjustRectForScrollAndAbsoluteZoom(rect,\n"
                 "                                                     *element_layout_object);\n"
                 "  }\n"
-                "  // Stealth: deterministic seeded subpixel shift (Patch 21).\n"
+                "  // Stealth: content-aware seeded subpixel shift (Patch 21 v2).\n"
                 "  if (stealth_noise::Enabled()) {\n"
-                "    double stealth_dx = 0.0, stealth_dy = 0.0;\n"
-                "    stealth_noise::RectShiftPx(stealth_dx, stealth_dy);\n"
                 "    for (auto& rect : rects) {\n"
+                "      double stealth_dx = 0.0, stealth_dy = 0.0;\n"
+                "      stealth_noise::RectShiftPx(rect.x(), rect.y(),\n"
+                "                                 stealth_dx, stealth_dy);\n"
                 "      rect.Offset(static_cast<float>(stealth_dx),\n"
                 "                  static_cast<float>(stealth_dy));\n"
                 "    }\n"
@@ -2165,7 +2172,8 @@ class PatchApplier:
                 "  // The zero rect of a collapsed range must stay exact.\n"
                 "  if (stealth_noise::Enabled() && stealth_rect != gfx::RectF()) {\n"
                 "    double stealth_dx = 0.0, stealth_dy = 0.0;\n"
-                "    stealth_noise::RectShiftPx(stealth_dx, stealth_dy);\n"
+                "    stealth_noise::RectShiftPx(stealth_rect.x(), stealth_rect.y(),\n"
+                "                               stealth_dx, stealth_dy);\n"
                 "    stealth_rect.Offset(static_cast<float>(stealth_dx),\n"
                 "                        static_cast<float>(stealth_dy));\n"
                 "  }\n"
@@ -2193,12 +2201,14 @@ class PatchApplier:
                 "  // Translation commutes with bounding-box computation, so\n"
                 "  // shifting the quads shifts the reported rects exactly.\n"
                 "  if (stealth_noise::Enabled()) {\n"
-                "    double stealth_dx = 0.0, stealth_dy = 0.0;\n"
-                "    stealth_noise::RectShiftPx(stealth_dx, stealth_dy);\n"
-                "    const gfx::Vector2dF stealth_offset(\n"
-                "        static_cast<float>(stealth_dx), static_cast<float>(stealth_dy));\n"
                 "    for (auto& quad : quads) {\n"
-                "      quad += stealth_offset;\n"
+                "      const gfx::RectF stealth_bounds = quad.BoundingBox();\n"
+                "      double stealth_dx = 0.0, stealth_dy = 0.0;\n"
+                "      stealth_noise::RectShiftPx(stealth_bounds.x(),\n"
+                "                                 stealth_bounds.y(),\n"
+                "                                 stealth_dx, stealth_dy);\n"
+                "      quad += gfx::Vector2dF(static_cast<float>(stealth_dx),\n"
+                "                             static_cast<float>(stealth_dy));\n"
                 "    }\n"
                 "  }\n"
                 "\n"
