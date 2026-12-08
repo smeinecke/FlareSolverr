@@ -869,6 +869,33 @@ class TestChromeOptionsConsolidation:
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-coalescing"])
         assert "--stealth-input-coalescing" not in options.arguments
 
+    def test_software_webgl_on_by_default(self, monkeypatch):
+        monkeypatch.delenv("STEALTH_SOFTWARE_WEBGL", raising=False)
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True)
+        assert "--enable-unsafe-swiftshader" in options.arguments
+        assert "--enable-unsafe-webgpu" in options.arguments
+
+    def test_software_webgl_on_for_stock_fallback(self, monkeypatch):
+        # Not custom-gated: stock fallback platforms hit the same upstream
+        # software-WebGL gate on GPU-less hosts.
+        monkeypatch.delenv("STEALTH_SOFTWARE_WEBGL", raising=False)
+        options = self._options(monkeypatch, stealth_mode="off", custom=False)
+        assert "--enable-unsafe-swiftshader" in options.arguments
+
+    @pytest.mark.parametrize("value", ["0", "false", "off"])
+    def test_software_webgl_optout(self, monkeypatch, value):
+        monkeypatch.setenv("STEALTH_SOFTWARE_WEBGL", value)
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True)
+        assert "--enable-unsafe-swiftshader" not in options.arguments
+        assert "--enable-unsafe-webgpu" not in options.arguments
+
+    def test_software_webgl_never_forces_angle(self, monkeypatch):
+        # The enable flag only permits the fallback; forcing swiftshader over
+        # a real GPU (--use-angle) must stay a test-environment override.
+        monkeypatch.delenv("STEALTH_SOFTWARE_WEBGL", raising=False)
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True)
+        assert not any("--use-angle" in a for a in options.arguments)
+
     def test_input_fidelity_on_by_default(self, monkeypatch):
         monkeypatch.delenv("STEALTH_INPUT_FIDELITY", raising=False)
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-fidelity"])

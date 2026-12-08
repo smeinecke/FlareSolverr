@@ -790,10 +790,30 @@ def _build_chrome_options(
     if platform.machine().startswith(("arm", "aarch")):
         options.add_argument("--disable-gpu-sandbox")
 
-    # In --headless=new / ozone-platform=headless the GPU process is disabled
-    # regardless of --use-gl, so no GL context is opened. The old
-    # --use-gl=swiftshader flag is stale; omit it to keep the command line
-    # honest and avoid the false impression that SwiftShader is the backend.
+    # In --headless=new / ozone-platform=headless there is no display GPU, so
+    # without an explicit opt-in chromium exposes no WebGL at all (upstream
+    # gated software WebGL behind this flag for its attack surface). A desktop
+    # browser identity with zero WebGL is a hard automation signal - real
+    # desktop Chrome always has some backend, and users with blocklisted or
+    # broken GPU drivers genuinely render through the same SwiftShader
+    # fallback, so its renderer string is a weak tell where absence is a hard
+    # one (issue #230). Only the enable flag is passed: --use-angle=swiftshader
+    # would force software rendering even where a real GPU exists, and the
+    # stale --use-gl=swiftshader is omitted as before. STEALTH_SOFTWARE_WEBGL=0
+    # opts out for security-first deployments that accept the WebGL-absent
+    # signal; unknown on chromium builds old enough to predate the gate, where
+    # it is ignored harmlessly.
+    if os.environ.get("STEALTH_SOFTWARE_WEBGL", "1").strip().lower() not in (
+        "0",
+        "false",
+        "off",
+    ):
+        options.add_argument("--enable-unsafe-swiftshader")
+        # Same coherence class for WebGPU: navigator.gpu exists everywhere but
+        # requestAdapter() resolves null without a backend, and a desktop
+        # browser with WebGL but no WebGPU adapter contradicts itself - the
+        # SwiftShader Vulkan path already serving WebGL can serve both.
+        options.add_argument("--enable-unsafe-webgpu")
 
     options.add_argument("--ignore-certificate-errors")
     options.add_argument("--ignore-ssl-errors")
