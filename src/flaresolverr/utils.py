@@ -678,9 +678,7 @@ def _custom_chromium_launch_args(
         # escape hatch for v1 binaries (documented detectable tradeoff).
         noise_supported = _custom_chromium_has_patch("fingerprint-noise")
         noise_default = _custom_chromium_has_patch("fingerprint-noise-v2")
-        noise_on = noise_env in ("1", "true", "on") or (
-            noise_env not in ("0", "false", "off") and noise_default
-        )
+        noise_on = noise_env in ("1", "true", "on") or (noise_env not in ("0", "false", "off") and noise_default)
         if noise_on and noise_supported:
             stealth_switches.append("--stealth-noise")
         for switch in stealth_switches:
