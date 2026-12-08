@@ -163,6 +163,9 @@ class TestFingerprintNoise(unittest.TestCase):
         self.assertEqual(
             self.probes["A1"]["audio_silence"], self.probes["A2"]["audio_silence"]
         )
+        self.assertEqual(
+            self.probes["A1"]["audio_dc"], self.probes["A2"]["audio_dc"]
+        )
 
     def test_same_seed_webgl_byte_identical(self):
         self.assertEqual(
@@ -190,8 +193,17 @@ class TestFingerprintNoise(unittest.TestCase):
         )
 
     def test_cross_seed_audio_differs(self):
+        # v2: silence is exact zeros under every seed; cross-seed separation
+        # lives on the nonzero content surface.
         self.assertNotEqual(
-            self.probes["A1"]["audio_silence"], self.probes["B"]["audio_silence"]
+            self.probes["A1"]["audio_dc"], self.probes["B"]["audio_dc"]
+        )
+
+    def test_cross_seed_rect_frac_differs(self):
+        # position-keyed shifts still separate seeds on fractional positions
+        self.assertNotEqual(
+            (nr.rect_shift_units(SEED_A, 137.5, 71.25)),
+            (nr.rect_shift_units(SEED_B, 137.5, 71.25)),
         )
 
     def test_cross_seed_measure_text_differs(self):
@@ -210,12 +222,12 @@ class TestFingerprintNoise(unittest.TestCase):
         actual = _b64decode(self.probes["A1"]["canvas_read1"])
         self.assertEqual(actual, expected)
 
-    def test_canvas_out_of_bounds_noised_like_transparent_content(self):
-        # Fully out-of-bounds readback is transparent black - it must carry
-        # the same noise an in-bounds transparent-black region would.
-        expected = nr.apply_pixel_noise(bytes(64 * 64 * 4), SEED_A, 64, 64)
+    def test_canvas_out_of_bounds_exact_under_content_awareness(self):
+        # v2: fully out-of-bounds readback is uniform transparent black -
+        # perfectly flat content round-trips bit-exact because real hardware
+        # has zero variance there.
         actual = _b64decode(self.probes["A1"]["canvas_oob"])
-        self.assertEqual(actual, expected)
+        self.assertEqual(actual, bytes(64 * 64 * 4))
 
     def test_canvas_below_gate_untouched(self):
         # 4x4 is below the 8x8 noise gate: readback must equal input crop.
@@ -236,15 +248,43 @@ class TestFingerprintNoise(unittest.TestCase):
         actual = _b64decode(self.probes["A1"]["dataurl_roundtrip"])
         self.assertEqual(actual, expected)
 
-    def test_webgl_matches_prediction_exactly(self):
-        # Zero-cleared buffer: noise positions show as bare LSB sets.
-        expected = nr.apply_pixel_noise(bytes(64 * 64 * 4), SEED_A, 64, 64)
-        actual = _b64decode(self.probes["A1"]["webgl_read"])
-        self.assertEqual(actual, expected)
+    def test_webgl_noise_edge_concentrated_and_unit_delta(self):
+        # v2 two-tone scissored content: deviations must exist, concentrate
+        # within 1px of the edge column, be +-1 LSB-only, and never touch alpha.
+        seeded = _b64decode(self.probes["A1"]["webgl_read"])
+        stock = _b64decode(self.probes["C"]["webgl_read"])
+        self.assertEqual(len(seeded), len(stock))
+        diff_cols = set()
+        diffs = 0
+        for i in range(0, len(seeded), 4):
+            for c in range(4):
+                if seeded[i + c] != stock[i + c]:
+                    self.assertNotEqual(c, 3, "alpha must never change")
+                    self.assertLessEqual(abs(seeded[i + c] - stock[i + c]), 1)
+                    diff_cols.add((i // 4) % 64)
+                    diffs += 1
+        self.assertTrue(diffs > 0, "two-tone content must carry noise")
+        self.assertTrue(all(abs(c - 32) <= 1 for c in diff_cols),
+                        f"noise must concentrate at the edge column, got {sorted(diff_cols)}")
 
-    def test_audio_silence_matches_prediction_exactly(self):
-        expected = _f32_bytes(nr.audio_noise_samples(SEED_A, 256))
-        actual = _b64decode(self.probes["A1"]["audio_silence"])
+    def test_webgl_uniform_readback_exact(self):
+        # v2: uniform-clear readback must be byte-exact in the seeded arm.
+        seeded = _b64decode(self.probes["A1"]["webgl_uniform"])
+        stock = _b64decode(self.probes["C"]["webgl_uniform"])
+        self.assertEqual(seeded, stock)
+        self.assertEqual(len(set(seeded[i:i+4] for i in range(0, len(seeded), 4))), 1,
+                         "uniform clear must be genuinely uniform")
+
+    def test_audio_silence_exactly_zero_seeded(self):
+        # v2: digital silence round-trips bit-exact even with noise enabled -
+        # exact zeros are the physically correct output on every machine.
+        samples = _unpack_f32(_b64decode(self.probes["A1"]["audio_silence"]))
+        self.assertTrue(all(s == 0.0 for s in samples))
+
+    def test_audio_dc_noise_matches_prediction(self):
+        # v2: nonzero constant content carries the noise series exactly.
+        expected = _f32_bytes([v for v in nr.apply_audio_noise([0.3] * 64, SEED_A)])
+        actual = _b64decode(self.probes["A1"]["audio_dc"])
         self.assertEqual(actual, expected)
 
     def test_measure_text_ratio_exact(self):
@@ -253,14 +293,24 @@ class TestFingerprintNoise(unittest.TestCase):
         factor = nr.measure_text_factor(SEED_A)
         self.assertAlmostEqual(noised / stock, factor, places=12)
 
-    def test_rect_shift_matches_prediction_exactly(self):
-        ux, uy = nr.rect_shift_units(SEED_A)
+    def test_rect_integer_position_exact(self):
+        # v2: integer-positioned elements stay exactly integer - an invented
+        # fractional part is physically impossible on real hardware.
         rect = self.probes["A1"]["rect"]
-        self.assertAlmostEqual(rect["x"] - 137, ux / 64.0, places=9)
-        self.assertAlmostEqual(rect["y"] - 71, uy / 64.0, places=9)
-        # width/height are never shifted (x/y only)
+        self.assertEqual(rect["x"], 137)
+        self.assertEqual(rect["y"], 71)
         self.assertEqual(rect["width"], 200)
         self.assertEqual(rect["height"], 100)
+
+    def test_rect_fractional_position_keyed_shift(self):
+        # v2: fractional positions shift by the position-keyed prediction,
+        # keyed on the unnoised (ablation) coordinates.
+        stock = self.probes["C"]["rect_frac"]
+        seeded = self.probes["A1"]["rect_frac"]
+        ux, uy = nr.rect_shift_units(SEED_A, stock["x"], stock["y"])
+        self.assertNotEqual((ux, uy), (0, 0), "fractional position must draw nonzero units")
+        self.assertAlmostEqual(seeded["x"] - stock["x"], ux / 64.0, places=9)
+        self.assertAlmostEqual(seeded["y"] - stock["y"], uy / 64.0, places=9)
 
     def test_rect_list_shift_consistent_with_bounding_rect(self):
         rect = self.probes["A1"]["rect"]
@@ -269,13 +319,17 @@ class TestFingerprintNoise(unittest.TestCase):
         self.assertEqual(rl["y"], rect["y"])
 
     def test_range_rect_shift_consistent(self):
-        # The Range surface must carry the same per-seed shift: compare the
-        # seeded and ablation arms, difference must equal the shift exactly.
-        ux, uy = nr.rect_shift_units(SEED_A)
-        seeded = self.probes["A1"]["range_rect"]
+        # v2: the shift is keyed on the unnoised position. Text-layout
+        # positions are typically fractional, so the surface stays exercised.
         stock = self.probes["C"]["range_rect"]
-        self.assertAlmostEqual(seeded["x"] - stock["x"], ux / 64.0, places=9)
-        self.assertAlmostEqual(seeded["y"] - stock["y"], uy / 64.0, places=9)
+        ux, uy = nr.rect_shift_units(SEED_A, stock["x"], stock["y"])
+        seeded = self.probes["A1"]["range_rect"]
+        if (ux, uy) == (0, 0):
+            self.assertAlmostEqual(seeded["x"], stock["x"], places=9)
+            self.assertAlmostEqual(seeded["y"], stock["y"], places=9)
+        else:
+            self.assertAlmostEqual(seeded["x"] - stock["x"], ux / 64.0, places=9)
+            self.assertAlmostEqual(seeded["y"] - stock["y"], uy / 64.0, places=9)
 
     def test_quota_anchor_vector(self):
         # Reference-measured anchor: seed 12345 -> 527953376 (issue #204).
@@ -297,9 +351,12 @@ class TestFingerprintNoise(unittest.TestCase):
         self.assertEqual(rect["x"], 137)
         self.assertEqual(rect["y"], 71)
 
-    def test_ablation_webgl_zero(self):
+    def test_ablation_webgl_two_tone(self):
         data = _b64decode(self.probes["C"]["webgl_read"])
-        self.assertEqual(data, bytes(len(data)))
+        # left half and right half differ; each half is internally uniform
+        left = data[(5 * 64 + 5) * 4:(5 * 64 + 5) * 4 + 4]
+        right = data[(5 * 64 + 50) * 4:(5 * 64 + 50) * 4 + 4]
+        self.assertNotEqual(left, right)
 
     # -- application compatibility (release criteria) ------------------------
 
@@ -307,12 +364,13 @@ class TestFingerprintNoise(unittest.TestCase):
         self.assertEqual(self.probes["A1"]["audio_sample_rate"], 44100)
         self.assertEqual(self.probes["A1"]["audio_length"], 256)
 
-    def test_noise_present_on_silence_within_amplitude(self):
-        samples = _unpack_f32(_b64decode(self.probes["A1"]["audio_silence"]))
-        nonzero = [s for s in samples if s != 0.0]
-        self.assertTrue(len(nonzero) > 0, "silence must carry noise")
-        for s in samples:
-            self.assertLessEqual(abs(s), 5.1e-6)
+    def test_dc_noise_within_amplitude(self):
+        samples = _unpack_f32(_b64decode(self.probes["A1"]["audio_dc"]))
+        devs = [abs(s - 0.3) for s in samples]
+        nonzero = [d for d in devs if d > 0]
+        self.assertTrue(len(nonzero) > 0, "nonzero content must carry noise")
+        for d in devs:
+            self.assertLessEqual(d, 5.1e-6)
 
     def test_above_unity_content_clamped(self):
         # Documented reference tradeoff: noise clamps to +/-1, so content

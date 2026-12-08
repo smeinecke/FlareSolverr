@@ -1237,13 +1237,20 @@ def test_fingerprint_noise_element_geometry(fpn_tree):
     # zero-sentinel guard must be present so detached elements report exact zeros
     assert "stealth_rect != gfx::RectF()" in content
     assert content.count("stealth_noise::RectShiftPx") == 2
+    # v2: both sites key the shift on the rect position
+    assert "stealth_noise::RectShiftPx(stealth_rect.x(), stealth_rect.y()," in content
+    assert "stealth_noise::RectShiftPx(rect.x(), rect.y()," in content
 
 
 def test_fingerprint_noise_range_geometry(fpn_tree):
     assert _run_fpn().errors == 0
     content = (fpn_tree / FPN_RNG_REL).read_text()
     assert "stealth_rect != gfx::RectF()" in content
-    assert "quad += stealth_offset;" in content
+    # v2: per-quad position keying - the shift is computed per quad from its
+    # bounding box origin instead of once uniformly for the whole range
+    assert "quad.BoundingBox();" in content
+    assert "stealth_noise::RectShiftPx(stealth_bounds.x()," in content
+    assert "quad += gfx::Vector2dF(" in content
 
 
 def test_fingerprint_noise_offline_audio(fpn_tree):
