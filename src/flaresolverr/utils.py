@@ -666,12 +666,14 @@ def _custom_chromium_launch_args(
         # #204). Unlike the experimental patches it is part of the coherent
         # identity baseline - random-per-load noise would itself be a bot
         # signal, and the master seed is always present. STEALTH_NOISE=0
-        # disables it (ablation lever mirroring the reference binary's
-        # --fingerprint-noise=false); STEALTH_OMIT_FLAGS works as a
-        # secondary kill switch. Manifest-gated so older binaries deploy
-        # safely; without a seed the native side keeps noise off on its own.
+        # Opt-in experimental (since the readback-analysis detection
+        # finding): solid-fill/silence/uniform readbacks are perfectly
+        # invariant on real hardware, so sparse noise deviations in them
+        # are positive proof of manipulation to statistical detectors.
+        # STEALTH_NOISE=1 enables; unset/off leaves noise inactive.
+        # Manifest-gated so older binaries deploy safely.
         noise_env = os.environ.get("STEALTH_NOISE", "").strip().lower()
-        if noise_env not in ("0", "false", "off") and _custom_chromium_has_patch("fingerprint-noise"):
+        if noise_env in ("1", "true", "on") and _custom_chromium_has_patch("fingerprint-noise"):
             stealth_switches.append("--stealth-noise")
         for switch in stealth_switches:
             name = switch.lstrip("-").split("=", 1)[0]
