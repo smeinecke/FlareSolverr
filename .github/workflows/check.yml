@@ -337,6 +337,7 @@ jobs:
           STEALTH_MODE: standard
           STEALTH_STORAGE_QUOTA: "1024"
           STEALTH_NET_TIMING: "1"
+          STEALTH_INPUT_COALESCING: "1"
         run: |
           nohup uv run python -m flaresolverr.flaresolverr > /tmp/flaresolverr-exp.log 2>&1 &
           for i in {1..90}; do
