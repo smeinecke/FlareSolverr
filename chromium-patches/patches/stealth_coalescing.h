@@ -139,7 +139,7 @@ inline float Jitter(uint32_t state) {
 // movement vector, which is correct for a stationary pointer).
 inline void Fabricate(const blink::WebPointerEvent& web_pointer_event,
                       const gfx::PointF& prev_screen_position,
-                      WTF::Vector<blink::WebPointerEvent>& out) {
+                      blink::Vector<blink::WebPointerEvent>& out) {
   const gfx::PointF cur_screen = web_pointer_event.PositionInScreen();
   const gfx::PointF cur_widget = web_pointer_event.PositionInWidget();
 
