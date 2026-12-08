@@ -5,7 +5,7 @@ References: https://github.com/FlareSolverr/FlareSolverr/issues/1685
 
 import threading
 import time
-from datetime import datetime
+from datetime import timedelta
 
 import pytest
 
@@ -186,6 +186,7 @@ class TestSessionLocking:
 
         storage = sessions.SessionsStorage()
         session, _ = storage.create("rotation-deadlock")
+        session.created_at -= timedelta(hours=1)
         requester_has_session = threading.Event()
         close_started = threading.Event()
         errors = []
@@ -212,7 +213,7 @@ class TestSessionLocking:
 
         def rotator():
             try:
-                storage.create("rotation-deadlock", force_new=True)
+                storage.get("rotation-deadlock", ttl=timedelta(seconds=1))
             except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
 

@@ -249,6 +249,61 @@ class SessionsStorage:
                 raise RuntimeError(f"Invalid proxy config (schema required, e.g. http://): {proxy!r}")
         return session
 
+    def _create_session_locked(
+        self,
+        session_id: str,
+        proxy: dict[str, Any] | None = None,
+        stealth_mode: str | bool | None = None,
+        user_agent: str | None = None,
+        accept_language: str | None = None,
+        enabled_services: list[str] | None = None,
+        max_runtime: timedelta | None = None,
+        idle_timeout: timedelta | None = None,
+    ) -> Session:
+        """Create and store a session. Caller must hold the storage lock."""
+        max_count = utils.get_config_session_max_count()
+        if max_count is not None and len(self.sessions) >= max_count:
+            raise SessionLimitExceededError(f"Maximum session count ({max_count}) reached. Destroy an existing session or increase SESSION_MAX_COUNT.")
+
+        effective_stealth_mode = utils.get_config_stealth_mode() if stealth_mode is None else utils.normalize_stealth_mode(stealth_mode)
+        driver = utils.get_webdriver(
+            proxy,
+            stealth_mode=effective_stealth_mode,
+            logging_prefs={"performance": "ALL"},
+            for_session=True,
+        )
+        effective_accept_language = accept_language if accept_language is not None else utils.get_config_accept_language()
+        try:
+            if user_agent is not None:
+                utils.apply_user_agent_override(driver, user_agent, effective_accept_language)
+        except Exception:
+            # Post-launch setup failed - tear down the browser so a failed
+            # create() never leaks a running Chromium process.
+            try:
+                driver.quit()
+            except Exception:
+                logger.exception("Failed to quit driver after setup failure")
+            raise
+        created_at = datetime.now()
+        effective_enabled_services = enabled_services if enabled_services is not None else list(DEFAULT_ENABLED_SERVICES)
+        effective_max_runtime = max_runtime if max_runtime is not None else utils.get_config_session_max_runtime()
+        effective_idle_timeout = idle_timeout if idle_timeout is not None else utils.get_config_session_idle_timeout()
+        session = Session(
+            session_id,
+            driver,
+            created_at,
+            effective_stealth_mode,
+            user_agent_override=user_agent,
+            accept_language_override=accept_language,
+            enabled_services=effective_enabled_services,
+            max_runtime=effective_max_runtime,
+            idle_timeout=effective_idle_timeout,
+            proxy=proxy,
+        )
+
+        self.sessions[session_id] = session
+        return session
+
     def create(
         self,
         session_id: str | None = None,
@@ -279,8 +334,8 @@ class SessionsStorage:
                 if force_new:
                     retired_session = self._pop_session(session_id)
 
-                if self.exists(session_id):
-                    existing_session = self.sessions[session_id]
+                existing_session = self.sessions.get(session_id)
+                if existing_session is not None:
                     self._reuse_existing_session(
                         existing_session,
                         proxy=proxy,
@@ -291,48 +346,16 @@ class SessionsStorage:
                     )
                     return existing_session, False
 
-                max_count = utils.get_config_session_max_count()
-                if max_count is not None and len(self.sessions) >= max_count:
-                    raise SessionLimitExceededError(f"Maximum session count ({max_count}) reached. Destroy an existing session or increase SESSION_MAX_COUNT.")
-
-                effective_stealth_mode = utils.get_config_stealth_mode() if stealth_mode is None else utils.normalize_stealth_mode(stealth_mode)
-                driver = utils.get_webdriver(
-                    proxy,
-                    stealth_mode=effective_stealth_mode,
-                    logging_prefs={"performance": "ALL"},
-                    for_session=True,
-                )
-                effective_accept_language = accept_language if accept_language is not None else utils.get_config_accept_language()
-                try:
-                    if user_agent is not None:
-                        utils.apply_user_agent_override(driver, user_agent, effective_accept_language)
-                except Exception:
-                    # Post-launch setup failed — tear down the browser so a failed
-                    # create() never leaks a running Chromium process.
-                    try:
-                        driver.quit()
-                    except Exception:
-                        logger.exception("Failed to quit driver after setup failure")
-                    raise
-                created_at = datetime.now()
-                effective_enabled_services = enabled_services if enabled_services is not None else list(DEFAULT_ENABLED_SERVICES)
-                effective_max_runtime = max_runtime if max_runtime is not None else utils.get_config_session_max_runtime()
-                effective_idle_timeout = idle_timeout if idle_timeout is not None else utils.get_config_session_idle_timeout()
-                session = Session(
+                session = self._create_session_locked(
                     session_id,
-                    driver,
-                    created_at,
-                    effective_stealth_mode,
-                    user_agent_override=user_agent,
-                    accept_language_override=accept_language,
-                    enabled_services=effective_enabled_services,
-                    max_runtime=effective_max_runtime,
-                    idle_timeout=effective_idle_timeout,
                     proxy=proxy,
+                    stealth_mode=stealth_mode,
+                    user_agent=user_agent,
+                    accept_language=accept_language,
+                    enabled_services=enabled_services,
+                    max_runtime=max_runtime,
+                    idle_timeout=idle_timeout,
                 )
-
-                self.sessions[session_id] = session
-
                 return session, True
         finally:
             # Close a force-replaced entry only after releasing the storage lock.
@@ -425,35 +448,54 @@ class SessionsStorage:
         proxy: dict[str, Any] | None = None,
         create_if_missing: bool = True,
     ) -> tuple[Session, bool]:
-        with self._lock:
-            if not create_if_missing and session_id not in self.sessions:
-                raise SessionNotFoundError("The session doesn't exist.")
-            session, fresh = self.create(
-                session_id,
-                proxy=proxy,
-                stealth_mode=stealth_mode,
-                user_agent=user_agent,
-                accept_language=accept_language,
-                enabled_services=enabled_services,
-                max_runtime=max_runtime,
-                idle_timeout=idle_timeout,
-            )
+        retired_session: Session | None = None
+        try:
+            with self._lock:
+                existing_session = self.sessions.get(session_id)
+                if existing_session is None:
+                    if not create_if_missing:
+                        raise SessionNotFoundError("The session doesn't exist.")
+                    session = self._create_session_locked(
+                        session_id,
+                        proxy=proxy,
+                        stealth_mode=stealth_mode,
+                        user_agent=user_agent,
+                        accept_language=accept_language,
+                        enabled_services=enabled_services,
+                        max_runtime=max_runtime,
+                        idle_timeout=idle_timeout,
+                    )
+                    return session, True
 
-            if ttl is not None and not fresh and session.lifetime() > ttl:
-                logger.debug(f"session's lifetime has expired, so the session is recreated (session_id={session_id})")
-                session, fresh = self.create(
-                    session_id,
-                    force_new=True,
+                if ttl is not None and existing_session.lifetime() > ttl:
+                    logger.debug(f"session's lifetime has expired, so the session is recreated (session_id={session_id})")
+                    retired_session = self._pop_session(session_id, expected=existing_session)
+                    if retired_session is not existing_session:
+                        raise SessionNotFoundError("The session doesn't exist.")
+                    session = self._create_session_locked(
+                        session_id,
+                        proxy=proxy,
+                        stealth_mode=stealth_mode,
+                        user_agent=user_agent,
+                        accept_language=accept_language,
+                        enabled_services=enabled_services,
+                        max_runtime=max_runtime,
+                        idle_timeout=idle_timeout,
+                    )
+                    return session, True
+
+                self._reuse_existing_session(
+                    existing_session,
                     proxy=proxy,
                     stealth_mode=stealth_mode,
                     user_agent=user_agent,
                     accept_language=accept_language,
                     enabled_services=enabled_services,
-                    max_runtime=max_runtime,
-                    idle_timeout=idle_timeout,
                 )
-
-            return session, fresh
+                return existing_session, False
+        finally:
+            if retired_session is not None:
+                self._close_session_object(retired_session)
 
     def session_ids(self) -> list[str]:
         with self._lock:
