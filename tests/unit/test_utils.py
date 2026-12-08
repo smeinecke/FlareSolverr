@@ -914,13 +914,18 @@ class TestChromeOptionsConsolidation:
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["net-timing"])
         assert "--stealth-net-timing" not in options.arguments
 
-    def test_noise_on_by_default_with_manifest(self, monkeypatch):
+    def test_noise_off_by_default_with_manifest(self, monkeypatch):
         monkeypatch.delenv("STEALTH_NOISE", raising=False)
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["fingerprint-noise"])
+        assert "--stealth-noise" not in options.arguments
+
+    def test_noise_optin_with_manifest(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_NOISE", "1")
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["fingerprint-noise"])
         assert "--stealth-noise" in options.arguments
 
     def test_noise_absent_without_manifest(self, monkeypatch):
-        monkeypatch.delenv("STEALTH_NOISE", raising=False)
+        monkeypatch.setenv("STEALTH_NOISE", "1")
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=[])
         assert "--stealth-noise" not in options.arguments
 
@@ -930,10 +935,10 @@ class TestChromeOptionsConsolidation:
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["fingerprint-noise"])
         assert "--stealth-noise" not in options.arguments
 
-    def test_noise_explicit_enable_is_default_equivalent(self, monkeypatch):
-        monkeypatch.setenv("STEALTH_NOISE", "1")
+    def test_noise_empty_env_is_off(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_NOISE", "")
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["fingerprint-noise"])
-        assert "--stealth-noise" in options.arguments
+        assert "--stealth-noise" not in options.arguments
 
     def test_noise_omit_flags_ablation(self, monkeypatch):
         monkeypatch.delenv("STEALTH_NOISE", raising=False)
