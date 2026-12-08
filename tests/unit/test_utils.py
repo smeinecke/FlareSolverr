@@ -798,18 +798,24 @@ class TestChromeOptionsConsolidation:
         assert options.arguments.count("--foo=1") == 1
         assert "--bar" in options.arguments
 
-    def test_input_timing_off_by_default(self, monkeypatch):
+    def test_input_timing_on_by_default(self, monkeypatch):
         monkeypatch.delenv("STEALTH_INPUT_TIMING", raising=False)
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-timing"])
-        assert "--stealth-input-timing" not in options.arguments
+        assert "--stealth-input-timing" in options.arguments
 
-    def test_input_timing_optin_with_manifest(self, monkeypatch):
+    def test_input_timing_explicit_on_with_manifest(self, monkeypatch):
         monkeypatch.setenv("STEALTH_INPUT_TIMING", "1")
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-timing"])
         assert "--stealth-input-timing" in options.arguments
 
+    def test_input_timing_zero_ablation(self, monkeypatch):
+        for ablate in ("0", "false", "off"):
+            monkeypatch.setenv("STEALTH_INPUT_TIMING", ablate)
+            options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-timing"])
+            assert "--stealth-input-timing" not in options.arguments, ablate
+
     def test_input_timing_absent_without_manifest(self, monkeypatch):
-        monkeypatch.setenv("STEALTH_INPUT_TIMING", "1")
+        monkeypatch.delenv("STEALTH_INPUT_TIMING", raising=False)
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=[])
         assert "--stealth-input-timing" not in options.arguments
 
@@ -820,22 +826,28 @@ class TestChromeOptionsConsolidation:
         assert "--stealth-input-timing" not in options.arguments
 
     def test_input_timing_off_in_stealth_off_mode(self, monkeypatch):
-        monkeypatch.setenv("STEALTH_INPUT_TIMING", "1")
+        monkeypatch.delenv("STEALTH_INPUT_TIMING", raising=False)
         options = self._options(monkeypatch, stealth_mode="off", custom=True, patches=["input-timing"])
         assert "--stealth-input-timing" not in options.arguments
 
-    def test_input_fidelity_off_by_default(self, monkeypatch):
+    def test_input_fidelity_on_by_default(self, monkeypatch):
         monkeypatch.delenv("STEALTH_INPUT_FIDELITY", raising=False)
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-fidelity"])
-        assert "--stealth-input-fidelity" not in options.arguments
+        assert "--stealth-input-fidelity" in options.arguments
 
-    def test_input_fidelity_optin_with_manifest(self, monkeypatch):
+    def test_input_fidelity_explicit_on_with_manifest(self, monkeypatch):
         monkeypatch.setenv("STEALTH_INPUT_FIDELITY", "1")
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-fidelity"])
         assert "--stealth-input-fidelity" in options.arguments
 
+    def test_input_fidelity_zero_ablation(self, monkeypatch):
+        for ablate in ("0", "false", "off"):
+            monkeypatch.setenv("STEALTH_INPUT_FIDELITY", ablate)
+            options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-fidelity"])
+            assert "--stealth-input-fidelity" not in options.arguments, ablate
+
     def test_input_fidelity_absent_without_manifest(self, monkeypatch):
-        monkeypatch.setenv("STEALTH_INPUT_FIDELITY", "1")
+        monkeypatch.delenv("STEALTH_INPUT_FIDELITY", raising=False)
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=[])
         assert "--stealth-input-fidelity" not in options.arguments
 
@@ -846,7 +858,7 @@ class TestChromeOptionsConsolidation:
         assert "--stealth-input-fidelity" not in options.arguments
 
     def test_input_fidelity_off_in_stealth_off_mode(self, monkeypatch):
-        monkeypatch.setenv("STEALTH_INPUT_FIDELITY", "1")
+        monkeypatch.delenv("STEALTH_INPUT_FIDELITY", raising=False)
         options = self._options(monkeypatch, stealth_mode="off", custom=True, patches=["input-fidelity"])
         assert "--stealth-input-fidelity" not in options.arguments
 
