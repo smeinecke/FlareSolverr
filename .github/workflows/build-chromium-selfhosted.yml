@@ -213,6 +213,8 @@ jobs:
           cp *.pak /tmp/chromium-bin/opt/chromium/ 2>/dev/null || true
           cp icudtl.dat /tmp/chromium-bin/opt/chromium/ 2>/dev/null || true
           cp -r locales resources /tmp/chromium-bin/opt/chromium/ 2>/dev/null || true
+          # Font-coherence fontconfig rules travel with the repo ref being built
+          cp "${{ github.workspace }}/chromium-patches/fonts-windows-coherence.conf" /tmp/chromium-bin/
 
           # Build provenance manifest (version, patch IDs, apply.py/gn-args
           # hashes, binary hashes). utils._custom_chromium_has_patch() reads
