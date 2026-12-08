@@ -1649,6 +1649,79 @@ def _consume_driver_stash(driver: BrowserContext, attr: str) -> str | None:
     return None
 
 
+def _run_request_actions_and_collect_download(
+    req: V1RequestBase,
+    driver: BrowserContext,
+    challenge_res: ChallengeResolutionResultT,
+    download_capture: BrowserDownloadCapture | None,
+    operation_deadline: float | None,
+) -> CapturedDownload | None:
+    """Run response-shaping actions/waits and collect a browser download."""
+    if req.returnOnlyCookies:
+        return None
+
+    # Actions and waits run BEFORE capturing the final URL/status/body so a
+    # navigation triggered by an action (or during waitInSeconds) is reflected
+    # consistently across all result fields.
+    if req.actions:
+        action_results = _execute_actions(driver, req.actions)
+        eval_values = [r for r in action_results if r is not None]
+        if eval_values:
+            challenge_res.evalResult = eval_values if len(eval_values) > 1 else eval_values[0]
+
+    if req.waitInSeconds and req.waitInSeconds > 0:
+        logger.info("Waiting " + str(req.waitInSeconds) + " seconds before returning the response...")
+        time.sleep(req.waitInSeconds)
+
+    if not req.download or download_capture is None:
+        return None
+    if operation_deadline is None:
+        timeout_ms = int(req.maxTimeout) if req.maxTimeout is not None else 60000
+        operation_deadline = time.monotonic() + timeout_ms / 1000
+    return download_capture.collect(operation_deadline)
+
+
+def _populate_response_content(
+    req: V1RequestBase,
+    driver: BrowserContext,
+    challenge_res: ChallengeResolutionResultT,
+    doc_headers: dict[str, Any],
+    raw_post: dict[str, Any] | None,
+    raw_headers: dict[str, str],
+    captured_download: CapturedDownload | None,
+) -> None:
+    """Populate response body, binary flag and content-specific headers."""
+    if req.returnOnlyCookies:
+        return
+    challenge_res.headers = dict(doc_headers)
+
+    if req.download:
+        if captured_download is not None:
+            logger.debug("_build_challenge_result: using captured browser download %r", captured_download.filename)
+            _apply_captured_download_result(challenge_res, captured_download)
+        else:
+            logger.debug("_build_challenge_result: reading download content")
+            content, is_binary, download_headers = _get_download_content(driver, challenge_res.url or req.url or "")
+            challenge_res.response = content
+            challenge_res.isBinary = is_binary
+            if download_headers:
+                challenge_res.headers = download_headers
+    elif isinstance(raw_post, dict) and raw_post.get("body") is not None:
+        # An empty string body is legitimate (e.g. 204) - `is not None`
+        # keeps it instead of falling back to page_source.
+        logger.debug("_build_challenge_result: reading raw POST result")
+        challenge_res.response = raw_post["body"]
+        if raw_headers:
+            challenge_res.headers = raw_headers
+    else:
+        logger.debug("_build_challenge_result: reading page_source")
+        challenge_res.response = utils.retry_driver_read(lambda: driver.page_source)
+
+    if not challenge_res.challenged and _looks_like_challenge_html(challenge_res.response):
+        logger.warning("Document body is a WAF challenge page, not the application response.")
+        challenge_res.challenged = True
+
+
 def _build_challenge_result(
     req: V1RequestBase,
     driver: BrowserContext,
@@ -1683,26 +1756,7 @@ def _build_challenge_result(
             logger.warning("Raw POST response is a WAF challenge, not the application response.")
             challenge_res.challenged = True
 
-    # Actions and waits run BEFORE capturing the final URL/status/body so a
-    # navigation triggered by an action (or during waitInSeconds) is reflected
-    # consistently across all result fields.
-    captured_download = None
-    if not req.returnOnlyCookies:
-        if req.actions:
-            action_results = _execute_actions(driver, req.actions)
-            eval_values = [r for r in action_results if r is not None]
-            if eval_values:
-                challenge_res.evalResult = eval_values if len(eval_values) > 1 else eval_values[0]
-
-        if req.waitInSeconds and req.waitInSeconds > 0:
-            logger.info("Waiting " + str(req.waitInSeconds) + " seconds before returning the response...")
-            time.sleep(req.waitInSeconds)
-
-        if req.download and download_capture is not None:
-            if operation_deadline is None:
-                timeout_ms = int(req.maxTimeout) if req.maxTimeout is not None else 60000
-                operation_deadline = time.monotonic() + timeout_ms / 1000
-            captured_download = download_capture.collect(operation_deadline)
+    captured_download = _run_request_actions_and_collect_download(req, driver, challenge_res, download_capture, operation_deadline)
 
     logger.debug("_build_challenge_result: reading current_url")
     challenge_res.url = utils.retry_driver_read(lambda: driver.current_url)
@@ -1732,34 +1786,7 @@ def _build_challenge_result(
         # established origin context.
         challenge_res.status = raw_post["status"]
 
-    if not req.returnOnlyCookies:
-        challenge_res.headers = dict(doc_headers)
-
-        if req.download:
-            if captured_download is not None:
-                logger.debug("_build_challenge_result: using captured browser download %r", captured_download.filename)
-                _apply_captured_download_result(challenge_res, captured_download)
-            else:
-                logger.debug("_build_challenge_result: reading download content")
-                content, is_binary, download_headers = _get_download_content(driver, challenge_res.url)
-                challenge_res.response = content
-                challenge_res.isBinary = is_binary
-                if download_headers:
-                    challenge_res.headers = download_headers
-        elif isinstance(raw_post, dict) and raw_post.get("body") is not None:
-            # An empty string body is legitimate (e.g. 204) — `is not None`
-            # keeps it instead of falling back to page_source.
-            logger.debug("_build_challenge_result: reading raw POST result")
-            challenge_res.response = raw_post["body"]
-            if raw_headers:
-                challenge_res.headers = raw_headers
-        else:
-            logger.debug("_build_challenge_result: reading page_source")
-            challenge_res.response = utils.retry_driver_read(lambda: driver.page_source)
-
-        if not challenge_res.challenged and _looks_like_challenge_html(challenge_res.response):
-            logger.warning("Document body is a WAF challenge page, not the application response.")
-            challenge_res.challenged = True
+    _populate_response_content(req, driver, challenge_res, doc_headers, raw_post, raw_headers, captured_download)
 
     # Get cookies after waiting to ensure all challenge cookies are captured
     logger.debug("_build_challenge_result: reading cookies")
