@@ -30,6 +30,7 @@ jobs:
               image: haproxy:2.9-alpine
               ports:
                 - "127.0.0.1:8191:8191"
+                - "127.0.0.1:8404:8404"
               volumes:
                 - ./tests/integration/docker/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
                 - ./tests/integration/docker/flaresolverr-owners.map:/usr/local/etc/haproxy/flaresolverr-owners.map:ro
@@ -47,8 +48,8 @@ jobs:
                 - FLARESOLVERR_REQUIRE_SESSION_HEADER=true
                 - AGENT_CHECK_HOST=0.0.0.0
                 - AGENT_CHECK_PORT=8085
-                - SESSION_MAX_COUNT=4
-                - MAX_PARALLEL_REQUESTS=4
+                - SESSION_MAX_COUNT=2
+                - MAX_PARALLEL_REQUESTS=2
               healthcheck:
                 test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8191/health').read()"]
                 interval: 5s
@@ -63,8 +64,8 @@ jobs:
                 - FLARESOLVERR_REQUIRE_SESSION_HEADER=true
                 - AGENT_CHECK_HOST=0.0.0.0
                 - AGENT_CHECK_PORT=8085
-                - SESSION_MAX_COUNT=4
-                - MAX_PARALLEL_REQUESTS=4
+                - SESSION_MAX_COUNT=2
+                - MAX_PARALLEL_REQUESTS=2
               healthcheck:
                 test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8191/health').read()"]
                 interval: 5s

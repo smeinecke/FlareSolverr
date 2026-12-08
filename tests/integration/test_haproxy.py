@@ -1,7 +1,11 @@
 """Integration tests for owner-routed HAProxy session balancing."""
 
+import csv
+import http.client
+import io
 import json
 import os
+import shutil
 import socket
 import socketserver
 import subprocess
@@ -24,11 +28,14 @@ def _find_free_port() -> int:
 
 
 def _haproxy_available() -> bool:
-    try:
-        subprocess.run(["haproxy", "-v"], capture_output=True, check=True)
-        return True
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        return False
+    """Whether echo tests can launch HAProxy locally or through Docker."""
+    if shutil.which("haproxy"):
+        try:
+            subprocess.run(["haproxy", "-v"], capture_output=True, check=True)
+            return True
+        except subprocess.CalledProcessError:
+            pass
+    return shutil.which("docker") is not None
 
 
 def _canonical(owner: str, fill: str = "0") -> str:
@@ -106,7 +113,9 @@ class _HAProxyHarness:
         self.map_file = tempfile.NamedTemporaryFile(mode="w", suffix=".map", delete=False)  # noqa: SIM115
         self.map_file.write("fs1 fs1\nfs2 fs2\n")
         self.map_file.close()
+        os.chmod(self.map_file.name, 0o644)
         self.proc = None
+        self.docker_name = f"flaresolverr-haproxy-echo-{os.getpid()}-{self.port}"
 
     def config_text(self) -> str:
         return f"""global
@@ -146,9 +155,33 @@ backend owned
 """
 
     def start(self):
-        self.cfg.write(self.config_text())
-        self.cfg.close()
-        self.proc = subprocess.Popen(["haproxy", "-f", self.cfg.name, "-db"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with open(self.cfg.name, "w", encoding="utf-8") as config_file:
+            config_file.write(self.config_text())
+        os.chmod(self.cfg.name, 0o644)
+        if shutil.which("haproxy"):
+            command = ["haproxy", "-f", self.cfg.name, "-db"]
+        else:
+            # The CI job does not install a host HAProxy binary. Docker's host
+            # networking lets the container reach the loopback echo/agent servers
+            # while exercising the same HAProxy 2.9 image as the real cluster.
+            command = [
+                "docker",
+                "run",
+                "--rm",
+                "--name",
+                self.docker_name,
+                "--network",
+                "host",
+                "-v",
+                f"{self.cfg.name}:{self.cfg.name}:ro",
+                "-v",
+                f"{self.map_file.name}:{self.map_file.name}:ro",
+                "haproxy:2.9-alpine",
+                "haproxy",
+                "-f",
+                self.cfg.name,
+            ]
+        self.proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         deadline = time.time() + 5
         while time.time() < deadline:
             try:
@@ -161,13 +194,20 @@ backend owned
 
     def reload(self):
         assert self.proc is not None
-        self.proc.terminate()
-        self.proc.wait(timeout=3)
+        if shutil.which("haproxy"):
+            self.proc.terminate()
+            self.proc.wait(timeout=3)
+        else:
+            subprocess.run(["docker", "rm", "-f", self.docker_name], check=False, capture_output=True, timeout=5)
+            self.proc.wait(timeout=3)
         self.start()
 
     def stop(self):
         if self.proc is not None and self.proc.poll() is None:
-            self.proc.terminate()
+            if shutil.which("haproxy"):
+                self.proc.terminate()
+            else:
+                subprocess.run(["docker", "rm", "-f", self.docker_name], check=False, capture_output=True, timeout=5)
             try:
                 self.proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
@@ -201,14 +241,24 @@ class TestHAProxyOwnerRouting(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         return res.json()["backend"]
 
+    def request_duplicate_headers(self, first, second):
+        conn = http.client.HTTPConnection("127.0.0.1", self.harness.port, timeout=3)
+        conn.putrequest("GET", "/")
+        conn.putheader("X-FlareSolverr-Session", first)
+        conn.putheader("X-FlareSolverr-Session", second)
+        conn.endheaders()
+        return conn.getresponse().status
+
     def test_owner_prefix_deterministically_selects_backend(self):
         for _ in range(8):
             self.assertEqual(self.backend(_canonical("fs1")), "backend-1")
             self.assertEqual(self.backend(_canonical("fs2", "1")), "backend-2")
 
-    def test_malformed_and_unknown_owner_are_rejected_at_proxy(self):
+    def test_malformed_unknown_and_duplicate_owner_headers_are_rejected(self):
         self.assertEqual(self.request("legacy").status_code, 400)
         self.assertEqual(self.request(_canonical("unknown")).status_code, 400)
+        duplicate = self.request_duplicate_headers(_canonical("fs1"), _canonical("fs1", "1"))
+        self.assertEqual(duplicate, 400)
 
     def test_headerless_requests_use_placement_pool(self):
         self.assertIn(self.backend(), {"backend-1", "backend-2"})
@@ -219,12 +269,31 @@ class TestHAProxyOwnerRouting(unittest.TestCase):
         for _ in range(3):
             self.assertEqual(self.backend(_canonical("fs1")), first)
 
+    def test_z_down_owner_fails_closed_without_wrong_backend_fallback(self):
+        # Keep this as the alphabetically-last echo test: it permanently stops
+        # backend-1 for the shared class harness.
+        self.harness.backend1.stop()
+        deadline = time.time() + 5
+        status = None
+        while time.time() < deadline:
+            status = self.request(_canonical("fs1")).status_code
+            if status == 503:
+                break
+            time.sleep(0.2)
+        self.assertEqual(status, 503)
+        self.assertEqual(self.backend(_canonical("fs2", "1")), "backend-2")
+
     def test_drained_owner_still_receives_existing_sessions_and_ready_recovers(self):
         self.harness.agent1.set_state("drain\n")
         time.sleep(0.8)
         self.assertEqual(self.backend(_canonical("fs1")), "backend-1")
         fresh = [self.backend() for _ in range(20)]
         self.assertNotIn("backend-1", fresh)
+        self.harness.agent2.set_state("drain\n")
+        time.sleep(0.8)
+        self.assertEqual(self.request().status_code, 503)
+        self.assertEqual(self.backend(_canonical("fs1")), "backend-1")
+        self.harness.agent2.set_state("ready 100%\n")
         self.harness.agent1.set_state("ready 100%\n")
         time.sleep(0.8)
         recovered = [self.backend() for _ in range(40)]
@@ -249,6 +318,62 @@ class TestHAProxyFlareSolverrEndToEnd(unittest.TestCase):
         if session:
             payload = dict(payload, session=session)
         return requests.post(f"{self.base}{path}", json=payload, headers=headers, timeout=90)
+
+    def _delete_session(self, session_id):
+        return requests.delete(
+            f"{self.base}/v1/sessions/{session_id}",
+            headers={"X-FlareSolverr-Session": session_id},
+            timeout=30,
+        )
+
+    @staticmethod
+    def _explicit_id(owner: str, index: int) -> str:
+        return f"{owner}.v1.{index:032x}"
+
+    def _create_session(self, session_id=None):
+        return self._post("/v1/sessions/create", {}, session=session_id)
+
+    def _health_owner(self, session_id):
+        res = requests.get(
+            f"{self.base}/health",
+            headers={"X-FlareSolverr-Session": session_id},
+            timeout=10,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        return res.json().get("instanceId")
+
+    def _stats_rows(self):
+        stats_url = os.environ.get("HAPROXY_STATS_URL", "http://127.0.0.1:8404")
+        try:
+            res = requests.get(f"{stats_url}/stats;csv", timeout=3)
+            if res.status_code != 200:
+                return None
+        except requests.RequestException:
+            return None
+        lines = res.text.splitlines()
+        if not lines:
+            return None
+        lines[0] = lines[0].removeprefix("# ")
+        return list(csv.DictReader(io.StringIO("\n".join(lines))))
+
+    def _server_status(self, backend: str, server: str):
+        rows = self._stats_rows()
+        if rows is None:
+            return None
+        for row in rows:
+            if row.get("pxname") == backend and row.get("svname") == server:
+                return row.get("status")
+        return None
+
+    def _wait_server_status(self, backend: str, server: str, wanted: set[str], timeout: float = 10.0) -> str:
+        deadline = time.time() + timeout
+        status = None
+        while time.time() < deadline:
+            status = self._server_status(backend, server)
+            if status is not None and any(status == item or status.startswith(item + " ") for item in wanted):
+                return status
+            time.sleep(0.4)
+        self.fail(f"{backend}/{server} did not reach {sorted(wanted)} within {timeout}s (last status: {status})")
 
     def test_create_reuse_destroy_and_missing_session_404(self):
         create = self._post("/v1/sessions/create", {})
@@ -281,6 +406,82 @@ class TestHAProxyFlareSolverrEndToEnd(unittest.TestCase):
         )
         self.assertEqual(missing.status_code, 404)
         self.assertIn("doesn't exist", missing.json().get("message", ""))
+
+    def test_owner_prefix_routing_is_deterministic(self):
+        fs1 = self._explicit_id("fs1", 100)
+        fs2 = self._explicit_id("fs2", 101)
+        for _ in range(3):
+            self.assertEqual(self._health_owner(fs1), "fs1")
+            self.assertEqual(self._health_owner(fs2), "fs2")
+
+    def test_unknown_owner_is_rejected_at_proxy(self):
+        res = requests.get(
+            f"{self.base}/health",
+            headers={"X-FlareSolverr-Session": self._explicit_id("unknown", 102)},
+            timeout=10,
+        )
+        self.assertEqual(res.status_code, 400)
+
+    def test_agent_drain_and_ready_drive_capacity_aware_placement(self):
+        if self._server_status("placement", "fs1") is None:
+            self.skipTest("HAProxy stats endpoint not available")
+
+        fs1_health = requests.get(
+            f"{self.base}/health",
+            headers={"X-FlareSolverr-Session": self._explicit_id("fs1", 103)},
+            timeout=10,
+        ).json()
+        if fs1_health.get("maxSessionCount") != 2:
+            self.skipTest("drain test expects SESSION_MAX_COUNT=2 in the Docker fixture")
+
+        created = []
+        try:
+            # Fill fs1. Explicit canonical creates are owner-routed and therefore
+            # still reach fs1 even after HAProxy starts draining its placement entry.
+            for index in (1, 2):
+                session_id = self._explicit_id("fs1", index)
+                res = self._create_session(session_id)
+                self.assertEqual(res.status_code, 200, res.text)
+                created.append(session_id)
+
+            self._wait_server_status("placement", "fs1", {"DRAIN"})
+
+            # Drain affects only placement. Existing owner-routed traffic still
+            # reaches fs1 through the zero-weight owned pool.
+            self.assertEqual(self._health_owner(self._explicit_id("fs1", 104)), "fs1")
+
+            # With fs1 drained, a headerless create must be placed on fs2.
+            probe = self._create_session()
+            self.assertEqual(probe.status_code, 200, probe.text)
+            probe_id = probe.json().get("session")
+            self.assertRegex(probe_id, r"^fs2\.v1\.[0-9a-f]{32}$")
+            created.append(probe_id)
+
+            # Fill the remaining fs2 slot, then verify that fs1 becomes the only
+            # eligible placement target again after its sessions are destroyed.
+            fs2_fill = self._explicit_id("fs2", 2)
+            res = self._create_session(fs2_fill)
+            self.assertEqual(res.status_code, 200, res.text)
+            created.append(fs2_fill)
+            self._wait_server_status("placement", "fs2", {"DRAIN"})
+
+            for session_id in list(created):
+                if session_id.startswith("fs1."):
+                    delete = self._delete_session(session_id)
+                    self.assertEqual(delete.status_code, 200, delete.text)
+                    created.remove(session_id)
+
+            self._wait_server_status("placement", "fs1", {"UP"})
+            self.assertTrue((self._server_status("placement", "fs2") or "").startswith("DRAIN"))
+
+            recovered = self._create_session()
+            self.assertEqual(recovered.status_code, 200, recovered.text)
+            recovered_id = recovered.json().get("session")
+            self.assertRegex(recovered_id, r"^fs1\.v1\.[0-9a-f]{32}$")
+            created.append(recovered_id)
+        finally:
+            for session_id in created:
+                self._delete_session(session_id)
 
     def test_legacy_id_is_rejected(self):
         res = self._post("/v1/request/get", {"cmd": "request.get", "url": "https://example.com"}, session="legacy")
