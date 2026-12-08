@@ -334,10 +334,9 @@ class TestBotChallenge(unittest.TestCase):
         scored_artifacts = results.get("scoredArtifacts", [])
         diagnostics = self._build_diagnostics(results)
 
-        self._assert_no_medium_or_higher_findings(summary, scored_artifacts)
-        self._assert_summary_human(summary, scored_artifacts)
-
-        # Persist full diagnostic JSON for post-run analysis.
+        # Persist full diagnostic JSON for post-run analysis before any
+        # assertion can abort the test - failing runs need these artifacts
+        # the most.
         diag_path = os.environ.get("FLARESOLVERR_CHALLENGE_DIAG", "/tmp/flaresolverr_challenge_diag.json")
         try:
             with open(diag_path, "w") as f:
@@ -351,6 +350,9 @@ class TestBotChallenge(unittest.TestCase):
                 json.dump(results, f, indent=2, default=str)
         except OSError:
             pass
+
+        self._assert_no_medium_or_higher_findings(summary, scored_artifacts)
+        self._assert_summary_human(summary, scored_artifacts)
 
         self._print_diagnostics(diagnostics)
 
