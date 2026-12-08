@@ -2193,8 +2193,11 @@ def _human_like_click(driver: BrowserContext, element) -> None:
 
     offset_x = random.gauss(0, size["width"] / 8)
     offset_y = random.gauss(0, size["height"] / 8)
-    target_x = element_center_x + offset_x
-    target_y = element_center_y + offset_y
+    # The click target must stay inside the element rectangle: a gaussian
+    # offset can otherwise drift outside small edge elements, and ChromeDriver
+    # rejects chains whose targets leave the viewport for elements at the edge.
+    target_x = min(max(element_center_x + offset_x, rect["x"]), rect["x"] + max(rect["width"] - 1.0, 0.0))
+    target_y = min(max(element_center_y + offset_y, rect["y"]), rect["y"] + max(rect["height"] - 1.0, 0.0))
 
     viewport_width = driver.execute_script("return window.innerWidth")
     viewport_height = driver.execute_script("return window.innerHeight")
@@ -2274,11 +2277,11 @@ def _human_like_click(driver: BrowserContext, element) -> None:
     # (unreachable after scroll-settle) the interval is empty and the anchor is
     # left unclamped rather than clamped into an inverted range.
     lo_dx = -element_center_x
-    hi_dx = viewport_width - element_center_x
+    hi_dx = viewport_width - 1.0 - element_center_x
     if lo_dx <= hi_dx:
         anchor_dx = max(int(lo_dx), min(int(hi_dx), anchor_dx))
     lo_dy = -element_center_y
-    hi_dy = viewport_height - element_center_y
+    hi_dy = viewport_height - 1.0 - element_center_y
     if lo_dy <= hi_dy:
         anchor_dy = max(int(lo_dy), min(int(hi_dy), anchor_dy))
     actions.move_to_element_with_offset(element, anchor_dx, anchor_dy)
@@ -2291,9 +2294,19 @@ def _human_like_click(driver: BrowserContext, element) -> None:
     acc_x = 0.0
     acc_y = 0.0
 
+    # Every absolute point is clamped into the viewport before conversion to
+    # relative movement, and each step derives from the previously clamped
+    # point - tremor, overshoot and hover micro-adjustments can all leave the
+    # viewport for elements near an edge, and a single out-of-bounds move makes
+    # ChromeDriver reject the whole chain. Clamping slides the trajectory along
+    # the viewport edge instead, preserving the human-like shape inside.
+    max_x = max(viewport_width - 1.0, 0.0)
+    max_y = max(viewport_height - 1.0, 0.0)
     for i, (x, y) in enumerate(points[1:], start=1):
-        desired_dx = (x - prev_x) + acc_x
-        desired_dy = (y - prev_y) + acc_y
+        cx = min(max(x, 0.0), max_x)
+        cy = min(max(y, 0.0), max_y)
+        desired_dx = (cx - prev_x) + acc_x
+        desired_dy = (cy - prev_y) + acc_y
         int_dx = round(desired_dx)
         int_dy = round(desired_dy)
         acc_x = desired_dx - int_dx
@@ -2301,15 +2314,18 @@ def _human_like_click(driver: BrowserContext, element) -> None:
         actions.move_by_offset(int_dx, int_dy)
         actual_x += int_dx
         actual_y += int_dy
-        prev_x, prev_y = x, y
+        prev_x, prev_y = cx, cy
 
         # Humans decelerate into the target: pauses grow along the approach.
         progress = i / len(points)
         delay = 0.012 + 0.045 * (progress**2)
         actions.pause(delay)
 
-    target_int_x = round(target_x)
-    target_int_y = round(target_y)
+    # The correction converges to the viewport-clamped target the path ended
+    # at - the element rect itself can extend past the viewport edge for
+    # oversized elements, so the raw target is not authoritative here.
+    target_int_x = round(min(max(target_x, 0.0), max_x))
+    target_int_y = round(min(max(target_y, 0.0), max_y))
     if actual_x != target_int_x or actual_y != target_int_y:
         fix_dx = target_int_x - actual_x
         fix_dy = target_int_y - actual_y
@@ -2319,7 +2335,15 @@ def _human_like_click(driver: BrowserContext, element) -> None:
 
     actions.pause(_random_delay(0.15, 0.45))
     actions.click_and_hold()
-    actions.move_by_offset(int(random.gauss(0, 1)), int(random.gauss(0, 1)))
+    # The press wiggle must stay inside the viewport too - the clamped target
+    # can sit at the viewport edge where even a +-1px wiggle is out of bounds.
+    wig_dx = int(random.gauss(0, 1))  # nosec B311
+    wig_dy = int(random.gauss(0, 1))  # nosec B311
+    wig_dx = int(min(max(actual_x + wig_dx, 0), max_x)) - actual_x
+    wig_dy = int(min(max(actual_y + wig_dy, 0), max_y)) - actual_y
+    actions.move_by_offset(wig_dx, wig_dy)
+    actual_x += wig_dx
+    actual_y += wig_dy
     actions.pause(_random_delay(0.03, 0.08))
     actions.release()
 
