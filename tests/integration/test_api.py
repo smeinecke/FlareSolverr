@@ -4,9 +4,11 @@ import os
 import re
 import socket
 import subprocess
+import threading
 import time
 import unittest
 import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import requests
@@ -16,6 +18,26 @@ from flaresolverr.dtos import STATUS_ERROR, STATUS_OK, HealthResponse, IndexResp
 from flaresolverr.services.cloudflare import CHALLENGE_PROBE_SCRIPT
 
 pytestmark = pytest.mark.integration
+
+ACCESS_DENIED_HTML = b"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Access denied</title></head>
+<body>
+<div class="cf-error-title"><span class="cf-code-label"><span>Error 1020</span></span></div>
+<div id="cf-error-details"><div class="cf-error-overview"><h1>Access denied</h1></div></div>
+</body></html>
+"""
+
+
+class _AccessDeniedHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(403)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(ACCESS_DENIED_HTML)))
+        self.end_headers()
+        self.wfile.write(ACCESS_DENIED_HTML)
+
+    def log_message(self, *args):
+        pass
 
 
 def _fs_sid(label: str) -> str:
@@ -81,7 +103,6 @@ class TestFlareSolverr(unittest.TestCase):
     scrapingcourse_cf_url = "https://www.scrapingcourse.com/cloudflare-challenge"
     scrapingcourse_turnstile_url = "https://www.scrapingcourse.com/login/cf-turnstile"
     scrapingcourse_csrf_url = "https://www.scrapingcourse.com/login/csrf"
-    cloudflare_blocked_url = "https://www.cpasbiens3.fr/"
     turnstile_workers_url = "https://debug.challenges.cloudflare.com/"  # browser-compat.turnstile.workers.dev now 301s here
 
     base_url = None
@@ -848,20 +869,28 @@ class TestFlareSolverr(unittest.TestCase):
 
     # todo: test Cmd 'request.get' should return fail with Cloudflare CAPTCHA
 
-    @unittest.skip("Blocked-site target cpasbiens3.fr no longer resolves; replace with a live Access denied target.")
     def test_v1_endpoint_request_get_cloudflare_blocked(self):
-        res = self._request("POST", "/v1", {"cmd": "request.get", "url": self.cloudflare_blocked_url}, status=500)
-        self.assertEqual(res.status_code, 500)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _AccessDeniedHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            blocked_url = f"http://127.0.0.1:{server.server_port}/blocked"
+            res = self._request("POST", "/v1", {"cmd": "request.get", "url": blocked_url}, status=500)
+            self.assertEqual(res.status_code, 500)
 
-        body = V1ResponseBase(self._get_json(res))
-        self.assertEqual(STATUS_ERROR, body.status)
-        self.assertEqual(
-            "Error: Error solving the challenge. Cloudflare has blocked this request. Probably your IP is banned for this site, check in your web browser.",
-            body.message,
-        )
-        self.assertGreater(body.startTimestamp, 10000)
-        self.assertGreaterEqual(body.endTimestamp, body.startTimestamp)
-        self.assertEqual(utils.get_flaresolverr_version(), body.version)
+            body = V1ResponseBase(self._get_json(res))
+            self.assertEqual(STATUS_ERROR, body.status)
+            self.assertEqual(
+                "Error: Error solving the challenge. Cloudflare has blocked this request. Probably your IP is banned for this site, check in your web browser.",
+                body.message,
+            )
+            self.assertGreater(body.startTimestamp, 10000)
+            self.assertGreaterEqual(body.endTimestamp, body.startTimestamp)
+            self.assertEqual(utils.get_flaresolverr_version(), body.version)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
     def test_v1_endpoint_request_get_cookies_param(self):
         res = self._request(
