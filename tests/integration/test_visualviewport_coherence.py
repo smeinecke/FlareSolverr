@@ -11,8 +11,9 @@ clientWidth computes, making the coherence structural.
 
 This test asserts the relations, not absolute values, on two page shapes:
 
-- page with a vertical scrollbar: vvW == cw, cw < iw (deduction coherent),
-  vvH == ch
+- page with a vertical scrollbar: vvW == cw exactly, in both classic
+  (cw < iw, production shape) and overlay (cw == iw, e.g. playwright's
+  headless shell) scrollbar shapes - both are authentic; vvH == ch
 - page without scrollbars: vvW == iw == cw and vvH == ih == ch
 
 The pages must carry a proper doctype - quirks mode swaps clientWidth/Height
@@ -111,14 +112,26 @@ class TestVisualViewportCoherence(unittest.TestCase):
         print(f"\n  scrolling page: {m}")
         self.assertEqual(m["mode"], "CSS1Compat", "probe page must be in standards mode")
         self.assertIsNotNone(m["vvW"], "visualViewport missing - ancient or non-chromium engine")
-        self.assertLess(
-            m["cw"], m["iw"],
-            "classic-scrollbar shape expected: clientWidth must deduct the vertical scrollbar",
-        )
+        # Scrollbar geometry is shape-dependent: classic scrollbars (Linux/Windows
+        # desktops, the production shape) deduct from clientWidth; overlay scrollbars
+        # (macOS, playwright's headless shell) deduct nothing. Both are authentic
+        # real-browser shapes - the universal invariant is visualViewport tracking
+        # clientWidth exactly. The #241 defect (vvW pinned to the un-deducted innerWidth
+        # while clientWidth deducted) violates it in both shapes.
+        if m["cw"] < m["iw"]:
+            shape = "classic"
+        else:
+            shape = "overlay"
+            self.assertEqual(
+                m["cw"], m["iw"],
+                "overlay shape must deduct nothing from clientWidth",
+            )
+        print(f"  scrollbar shape: {shape}")
         self.assertEqual(
             m["vvW"], m["cw"],
-            "visualViewport.width must deduct the scrollbar exactly like clientWidth - "
-            "vvW == iw here is the #241 incoherence real browsers never produce",
+            "visualViewport.width must track clientWidth exactly (scrollbar deduction "
+            "included) - vvW == innerWidth while clientWidth deducts is the #241 "
+            "incoherence real browsers never produce",
         )
         self.assertEqual(
             m["vvH"], m["ch"],
