@@ -19,16 +19,40 @@ jobs:
 
       - name: Build changelog
         id: github_changelog
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
         run: |
-          changelog=$(git log $(git tag | tail -2 | head -1)..HEAD --no-merges --oneline)
-          echo "changelog<<EOF" >> $GITHUB_OUTPUT
-          echo "$changelog" >> $GITHUB_OUTPUT
+          # Previous release tag in version ordering. Plain `git tag` output is
+          # alphabetical, which breaks across version rollovers ("v3.10.0" sorts
+          # before "v3.9.0" lexically) and produced bloated changelog ranges.
+          prev_tag=$(git tag -l 'v*.*.*' --sort=-v:refname | sed -n '2p')
+          echo "previous release tag: ${prev_tag:-none}"
+          if [ -n "$prev_tag" ]; then
+            changelog=$(git log "$prev_tag"..HEAD --no-merges --oneline)
+          else
+            changelog=$(git log --no-merges --oneline)
+          fi
+
+          # Publishing a draft release fires this workflow on the tag push, so
+          # the release may already exist with curated notes. action-gh-release
+          # rewrites the body on update - feed the existing body back verbatim
+          # instead of clobbering it with the raw changelog.
+          existing_body=$(gh release view "$GITHUB_REF_NAME" --json body --jq '.body' 2>/dev/null || true)
+          if [ -n "$existing_body" ]; then
+            echo "existing release body found - preserving it"
+            body="$existing_body"
+          else
+            body="$changelog"
+          fi
+
+          echo "body<<EOF" >> $GITHUB_OUTPUT
+          echo "$body" >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT
 
       - name: Create release
         uses: softprops/action-gh-release@v3
         with:
-          body: ${{ steps.github_changelog.outputs.changelog }}
+          body: ${{ steps.github_changelog.outputs.body }}
         env:
           GITHUB_TOKEN: ${{ secrets.GH_PAT }}
 
