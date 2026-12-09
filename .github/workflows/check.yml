@@ -551,6 +551,8 @@ jobs:
             tests/integration/test_js_injection_integration.py
             tests/integration/test_sites.py
             tests/integration/test_bot_challenge.py
+            tests/integration/test_webgl_availability.py
+            tests/integration/test_visualviewport_coherence.py
           )
           if [[ "${{ matrix.backend }}" == "undetected_chromedriver" || "${{ matrix.backend }}" == "custom_chromium" ]]; then
             test_files+=(tests/integration/test_action_downloads_integration.py)

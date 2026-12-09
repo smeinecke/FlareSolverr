@@ -116,6 +116,30 @@ jobs:
           build-args: |
             CHROMIUM_STEALTH_IMAGE=${{ matrix.platform == 'linux/amd64' && 'ghcr.io/smeinecke/chromium-stealth:latest' || 'python:3.13-slim-trixie' }}
 
+      - name: Verify font coherence in the built image
+        # Font substitution coherence (issues #240/#243) is packaging-level:
+        # nothing outside the image can observe it, so validate the published
+        # artifact itself. amd64 only - qemu emulation adds minutes for zero
+        # extra signal, the fontconfig payload is platform-independent.
+        if: matrix.platform == 'linux/amd64' && github.event_name != 'pull_request'
+        run: |
+          image="ghcr.io/${{ env.REPOSITORY }}@${{ steps.build.outputs.digest }}"
+          docker pull "$image"
+          docker run --rm --entrypoint sh "$image" -c '
+            set -e
+            arial=$(fc-match Arial)
+            calibri=$(fc-match Calibri)
+            courier=$(fc-match "Courier New")
+            echo "Arial       -> $arial"
+            echo "Calibri     -> $calibri"
+            echo "Courier New -> $courier"
+            echo "$arial" | grep -q "Liberation Sans"
+            echo "$calibri" | grep -q "Carlito"
+            echo "$courier" | grep -q "Liberation Mono"
+            if fc-list | grep -qi dejavu; then echo "FAIL: DejaVu present"; exit 1; fi
+            echo "font coherence smoke passed"
+          '
+
       - name: Export digest
         if: github.event_name != 'pull_request'
         run: |
