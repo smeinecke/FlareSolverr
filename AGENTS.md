@@ -98,6 +98,8 @@ npm run build
 
 The `bot-web-challenge` integration tests (`test_bot_challenge.py`) pass with only a `weak` `outer-eq-inner` finding and an `info`-level `runtime-api:integrity` finding for a page-local `console.log` wrapper.
 
+These tests hit a live fixture (`smeinecke.github.io/bot-web-challenge`) behind a real Cloudflare challenge and are wave-sensitive in CI: GitHub Actions egress IPs get banned in bursts ("Cloudflare has blocked this request" or 60s solve timeouts, failing whichever bot-challenge test the wave catches - the failing test moves between identical-code runs). Master itself goes red on this job during a wave (observed 2026-12-19). Treat `test_bot_challenge` failures in `Full Integration Tests (custom_chromium)` as environmental unless they reproduce deterministically across reruns of the same commit - do not burn review time on them, and do not mistake them for a regression in the PR under test. Local reproduction is confounded differently: a no-GPU local run adds a medium `webgl:software-renderer` finding that flips the verdict to `bot` regardless of the code under test.
+
 `https://deviceandbrowserinfo.com/are_you_a_bot` has recently started reporting `isAutomatedWithCDP: true` and `hasInconsistentTimingResolution: true` for this environment; both signals also appear with stock Chrome and with previous custom builds, so they are not regressions from the current patch configuration. A no-Patch-13 ablation confirmed the same `bot-web-challenge` verdict and cross-realm consistency, so the native `performance.now()` jitter patch was removed.
 
 Additional integration tests:
