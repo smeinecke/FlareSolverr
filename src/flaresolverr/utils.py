@@ -1884,17 +1884,26 @@ def get_webdriver(
             shutil.rmtree(user_data_dir, ignore_errors=True)
         raise
 
-    driver._flaresolverr_profile = profile  # type: ignore[attr-defined]
-    _maybe_normalize_user_agent(driver, effective_stealth_mode)
-    _maybe_apply_stealth(driver, effective_stealth_mode)
+    try:
+        driver._flaresolverr_profile = profile  # type: ignore[attr-defined]
+        _maybe_normalize_user_agent(driver, effective_stealth_mode)
+        _maybe_apply_stealth(driver, effective_stealth_mode)
 
-    # An explicit empty proxy ({url: ""}) asks for direct mode — a fresh
-    # browser is already direct, so no extension round-trip is needed.
-    if proxy is not None and not _is_proxy_empty(proxy):
-        apply_proxy_to_session(driver, proxy)
+        # An explicit empty proxy ({url: ""}) asks for direct mode — a fresh
+        # browser is already direct, so no extension round-trip is needed.
+        if proxy is not None and not _is_proxy_empty(proxy):
+            apply_proxy_to_session(driver, proxy)
 
-    if not custom_chromium:
-        _save_patched_driver(driver, driver_exe_path)
+        if not custom_chromium:
+            _save_patched_driver(driver, driver_exe_path)
+    except BaseException:
+        # The caller never gets the driver, so it cannot clean it up. The
+        # wrapped quit() also removes the temp profile/extension dirs.
+        try:
+            driver.quit()
+        except Exception:
+            logger.debug("driver cleanup after failed setup raised", exc_info=True)
+        raise
 
     return driver
 
