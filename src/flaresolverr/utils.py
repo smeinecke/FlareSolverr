@@ -214,6 +214,17 @@ def get_config_headless() -> bool:
     return os.environ.get("HEADLESS", "true").lower() == "true"
 
 
+def get_config_hide_window() -> bool:
+    """HIDE_WINDOW (Windows only): hide the browser window when running
+    head-full (HEADLESS=false). The window is hidden via SW_HIDE at process
+    creation, which is independent of the --headless switch: the browser is
+    still a normal fully-rendered Chrome, so challenge solving is unaffected -
+    interaction goes through the automation interface, not the OS input queue.
+    Defaults to true because FlareSolverr typically runs as a background
+    service where a popping-up window is pure disruption."""
+    return os.environ.get("HIDE_WINDOW", "true").lower() == "true"
+
+
 def get_config_disable_media() -> bool:
     return os.environ.get("DISABLE_MEDIA", "false").lower() == "true"
 
@@ -1052,11 +1063,17 @@ def _resolve_driver_paths() -> tuple[str | None, str | None]:
 
 def _configure_headless(options: "uc.ChromeOptions | None" = None) -> bool:
     """Configure headless mode and return windows_headless flag."""
+    if os.name == "nt":
+        # windows_headless only affects process creation on Windows (SW_HIDE).
+        # In head-full mode it hides the browser window without any of the
+        # --headless detection cost (issue #268); in headless mode there is no
+        # window either way, so hiding is always safe.
+        if not get_config_headless():
+            return get_config_hide_window()
+        return True
+
     if not get_config_headless():
         return False
-
-    if os.name == "nt":
-        return True
 
     # Custom Chromium is launched with --headless=new below, which needs no
     # display at all. Only the undetected-chromedriver path runs a headed
