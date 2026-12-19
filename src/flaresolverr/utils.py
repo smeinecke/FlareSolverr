@@ -35,6 +35,11 @@ except ModuleNotFoundError:
     pefile = None  # type: ignore[misc]
 
 try:
+    import resource  # pyright: ignore[reportMissingImports]
+except ImportError:
+    resource = None  # type: ignore[assignment]
+
+try:
     from xvfbwrapper import Xvfb  # pyright: ignore[reportMissingImports]
 except ModuleNotFoundError:
     Xvfb = None  # type: ignore[misc,assignment]
@@ -175,6 +180,30 @@ def _custom_chromium_has_patch(patch_id: str) -> bool:
         return False
     patches = _get_custom_chromium_manifest().get("patches")
     return isinstance(patches, list) and patch_id in patches
+
+
+def configure_core_dump_limit() -> None:
+    """Disable core dumps for this process and all children it spawns.
+
+    Chromium crashes can write multi-GB core files that exhaust container
+    volumes (upstream issue #825). The soft RLIMIT_CORE limit is dropped to
+    zero while the hard limit is preserved; the setting is inherited by every
+    child process including the browser. No-op on non-POSIX platforms. Set
+    ENABLE_CORE_DUMPS=true to keep the inherited limit for debugging.
+    """
+    if os.environ.get("ENABLE_CORE_DUMPS", "false").lower() in ("1", "true"):
+        logger.info("Core dumps enabled via ENABLE_CORE_DUMPS; inherited RLIMIT_CORE kept.")
+        return
+    if resource is None:
+        return
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_CORE)
+        if soft == 0:
+            return
+        resource.setrlimit(resource.RLIMIT_CORE, (0, hard))
+        logger.info(f"Core dumps disabled (RLIMIT_CORE soft limit set to 0, hard limit {hard}).")
+    except (OSError, ValueError) as e:
+        logger.warning(f"Could not disable core dumps: {e}")
 
 
 def get_config_log_html() -> bool:
