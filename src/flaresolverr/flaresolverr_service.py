@@ -607,7 +607,7 @@ def _cmd_sessions_get(req: V1RequestBase) -> V1ResponseBase:
         result = ChallengeResolutionResultT({})
         result.url = driver.current_url
         result.title = _safe_driver_call(lambda: driver.title, None)
-        result.response = _safe_driver_call(lambda: driver.page_source, None)
+        result.response = utils.unwrap_response(driver, _safe_driver_call(lambda: driver.page_source, None))
         result.cookies = _safe_driver_call(driver.get_cookies, [])
         result.userAgent = _safe_driver_call(lambda: driver.execute_script("return navigator.userAgent"), None)
 
@@ -1763,6 +1763,8 @@ def _populate_response_content(
     else:
         logger.debug("_build_challenge_result: reading page_source")
         challenge_res.response = utils.retry_driver_read(lambda: driver.page_source)
+        content_type = utils._header_lookup(doc_headers, "content-type")
+        challenge_res.response = utils.unwrap_response(driver, challenge_res.response, str(content_type) if content_type is not None else None)
 
     if not challenge_res.challenged and _looks_like_challenge_html(challenge_res.response):
         logger.warning("Document body is a WAF challenge page, not the application response.")

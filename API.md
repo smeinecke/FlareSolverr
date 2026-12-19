@@ -279,8 +279,9 @@ Example response:
 
 ### + `sessions.get`
 
-Retrieves the current state of a session without re-navigating. Returns the current URL, page title, full page source,
-cookies, and user agent.
+Retrieves the current state of a session without re-navigating. Returns the current URL, page title, page content,
+cookies, and user agent. When the session is sitting on a JSON, plain-text or XML resource that Chrome renders through
+one of its built-in viewer pages, `response` contains the underlying document text instead of the viewer markup.
 
 | Parameter | Notes |
 | --------- | ----- |
@@ -653,6 +654,7 @@ Example response from a `request.get`:
 
 > **Note:** Response fields are populated depending on the command and parameters used:
 > - `status` / `headers` — the real top-level document response captured from the browser's network log (the `postDataRaw` XHR response for raw POST). `status` is `null` when the document exchange cannot be determined — it is never fabricated. `set-cookie` is excluded from `headers`; cookie values are exposed under `cookies`.
+> - `response` — the page body. When the document was served as JSON, plain text or XML/RSS and Chrome wrapped it in a built-in viewer page, the viewer markup is unwrapped and `response` contains the document text itself (subject to DOM serialization normalization for the XML viewer). `text/html` documents always keep their original markup.
 > - `title` — present in `sessions.get`, `sessions.screenshot`, and `sessions.action` responses.
 > - `screenshot` — present when `returnScreenshot=true` (requests) or from `sessions.screenshot`.
 > - `evalResult` — present when an `eval` action is used or from `sessions.eval` / `sessions.action`.

@@ -7,6 +7,7 @@ import pytest
 
 from flaresolverr.dtos import V1RequestBase
 from flaresolverr import sessions
+from flaresolverr import utils
 from flaresolverr import flaresolverr_service as svc
 
 
@@ -98,6 +99,69 @@ class TestSessionsGet:
 
         assert res.status == "ok"
         assert res.solution.userAgent is None
+
+    def test_get_unwraps_json_viewer(self, _patch_sessions_storage):
+        # Chrome wraps JSON responses in a viewer page: sessions.get must hand
+        # back the document text, not the viewer markup (issue #253).
+        viewer = (
+            '<html><head><meta charset="utf-8"></head><body><pre>{"ok": true}'
+            '</pre><div class="json-formatter-container"></div></body></html>'
+        )
+        driver = _make_session_driver(title="", page_source=viewer)
+
+        def exec_script(script, *args):
+            if script is utils._VIEWER_PROBE_SCRIPT:
+                return {"contentType": "application/json", "kind": "pre", "text": '{"ok": true}'}
+            if "navigator.userAgent" in script:
+                return "Mozilla/5.0"
+            return None
+
+        driver.execute_script = exec_script
+        driver.get_cookies = lambda: []
+        _register_session(_patch_sessions_storage, driver)
+
+        req = V1RequestBase({"cmd": "sessions.get", "session": "s1"})
+        res = svc._cmd_sessions_get(req)
+
+        assert res.status == "ok"
+        assert res.solution.response == '{"ok": true}'
+        # sessions.get must not drain the performance log for the unwrap.
+        driver.get_log.assert_not_called()
+
+    def test_get_keeps_html_page_source(self, _patch_sessions_storage):
+        # The observed document.contentType vetoes unwrapping for real pages.
+        page = '<html><head></head><body><pre>code</pre><p>hi</p></body></html>'
+        driver = _make_session_driver(title="t", page_source=page, return_values={"get_cookies": []})
+
+        def exec_script(script, *args):
+            if script is utils._VIEWER_PROBE_SCRIPT:
+                return {"contentType": "text/html", "kind": None, "text": None}
+            return None
+
+        driver.execute_script = exec_script
+        _register_session(_patch_sessions_storage, driver)
+
+        req = V1RequestBase({"cmd": "sessions.get", "session": "s1"})
+        res = svc._cmd_sessions_get(req)
+
+        assert res.solution.response == page
+
+    def test_get_probe_failure_keeps_source(self, _patch_sessions_storage):
+        viewer = '<html><head></head><body><pre>{"a":1}</pre></body></html>'
+        driver = _make_session_driver(title="t", page_source=viewer, return_values={"get_cookies": []})
+
+        def exec_script(script, *args):
+            if script is utils._VIEWER_PROBE_SCRIPT:
+                raise RuntimeError("execution context destroyed")
+            return None
+
+        driver.execute_script = exec_script
+        _register_session(_patch_sessions_storage, driver)
+
+        req = V1RequestBase({"cmd": "sessions.get", "session": "s1"})
+        res = svc._cmd_sessions_get(req)
+
+        assert res.solution.response == viewer
 
 
 class TestSessionsEval:
