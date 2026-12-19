@@ -40,6 +40,10 @@ CLOUDFLARE_SELECTORS = [
     "div.vc div.text-box h2",
 ]
 
+# Selector list matching any member: detection costs one WebDriver round trip
+# instead of one per selector on clean pages, where every selector misses.
+CLOUDFLARE_SELECTOR_LIST = ", ".join(CLOUDFLARE_SELECTORS)
+
 # Single round-trip DOM probe for the visible challenge state.
 # All checks are visibility-aware: hidden template markup (which always
 # contains strings like "Verification successful. Waiting for") does not
@@ -111,16 +115,27 @@ class CloudflareService(ChallengeService):
             if title.lower() == page_title.lower():
                 logger.info("Challenge detected. Title found: " + page_title)
                 return True
+        try:
+            found_elements = driver.find_elements(By.CSS_SELECTOR, CLOUDFLARE_SELECTOR_LIST)
+        except Exception:  # noqa: BLE001
+            logger.debug("Cloudflare detect: failed to query selector during navigation")
+            return False
+        if len(found_elements) == 0:
+            return False
+        # Identify the matching selector for the log. This only runs on actual
+        # challenge pages, where the extra round trips are irrelevant compared
+        # to the resolve time.
+        matched = None
         for selector in CLOUDFLARE_SELECTORS:
             try:
-                found_elements = driver.find_elements(By.CSS_SELECTOR, selector)
+                if len(driver.find_elements(By.CSS_SELECTOR, selector)) > 0:
+                    matched = selector
+                    break
             except Exception:  # noqa: BLE001
-                logger.debug("Cloudflare detect: failed to query selector during navigation")
-                return False
-            if len(found_elements) > 0:
-                logger.info("Challenge detected. Selector found: " + selector)
-                return True
-        return False
+                logger.debug("Cloudflare detect: selector re-query failed during navigation")
+                continue
+        logger.info("Challenge detected. Selector found: " + (matched or CLOUDFLARE_SELECTOR_LIST))
+        return True
 
     def resolve(self, driver: BrowserContext) -> None:
         html_element = self._get_html_element(driver)

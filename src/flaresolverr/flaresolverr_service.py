@@ -311,7 +311,8 @@ def _redact_request_for_log(req_dict: dict) -> dict:
 
 def controller_v1_endpoint(req: V1RequestBase) -> V1ResponseBase:
     start_ts = int(time.time() * 1000)
-    logger.info(f"Incoming request => POST /v1 body: {_redact_request_for_log(utils.object_to_dict(req))}")
+    if logger.isEnabledFor(logging.INFO):
+        logger.info(f"Incoming request => POST /v1 body: {_redact_request_for_log(utils.object_to_dict(req))}")
 
     if _PARALLEL_REQUESTS_SEMAPHORE is not None and not _PARALLEL_REQUESTS_SEMAPHORE.acquire(blocking=False):
         res = V1ResponseBase({})
@@ -376,15 +377,18 @@ def controller_v1_endpoint(req: V1RequestBase) -> V1ResponseBase:
         res.startTimestamp = start_ts
         res.endTimestamp = int(time.time() * 1000)
         res.version = utils.get_flaresolverr_version()
-        debug_res = utils.object_to_dict(res)
-        solution_debug = debug_res.get("solution", {})
-        if solution_debug.get("response"):
-            if solution_debug.get("downloadFilename"):
-                solution_debug["response"] = f"<captured download {solution_debug['downloadFilename']!r} omitted>"
-            else:
-                html = solution_debug["response"]
-                solution_debug["response"] = html[:500] + ("..." if len(html) > 500 else "")
-        logger.debug(f"Response => POST /v1 body: {debug_res}")
+        # object_to_dict serializes the full response payload (HTML bodies can
+        # be megabytes). Only pay for it when the DEBUG line is actually emitted.
+        if logger.isEnabledFor(logging.DEBUG):
+            debug_res = utils.object_to_dict(res)
+            solution_debug = debug_res.get("solution", {})
+            if solution_debug.get("response"):
+                if solution_debug.get("downloadFilename"):
+                    solution_debug["response"] = f"<captured download {solution_debug['downloadFilename']!r} omitted>"
+                else:
+                    html = solution_debug["response"]
+                    solution_debug["response"] = html[:500] + ("..." if len(html) > 500 else "")
+            logger.debug(f"Response => POST /v1 body: {debug_res}")
         logger.info(f"Response in {(res.endTimestamp - res.startTimestamp) / 1000} s")
         return res
     finally:
