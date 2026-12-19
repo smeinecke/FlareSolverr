@@ -1680,6 +1680,40 @@ def performance_logs_to_har(parsed_entries: list[dict[str, Any]]) -> dict[str, A
     }
 
 
+def _finalize_new_driver(
+    driver: WebDriver,
+    proxy: dict[str, Any] | None,
+    custom_chromium: bool,
+    driver_exe_path: str | None,
+    effective_stealth_mode: str,
+    profile: StealthProfile,
+) -> None:
+    """Post-creation driver setup (UA, stealth, proxy, driver caching).
+
+    Cleans up the driver itself on any failure: the caller never receives it,
+    so nobody else could. The wrapped quit() also removes the temp profile and
+    extension dirs.
+    """
+    try:
+        driver._flaresolverr_profile = profile  # type: ignore[attr-defined]
+        _maybe_normalize_user_agent(driver, effective_stealth_mode)
+        _maybe_apply_stealth(driver, effective_stealth_mode)
+
+        # An explicit empty proxy ({url: ""}) asks for direct mode — a fresh
+        # browser is already direct, so no extension round-trip is needed.
+        if proxy is not None and not _is_proxy_empty(proxy):
+            apply_proxy_to_session(driver, proxy)
+
+        if not custom_chromium:
+            _save_patched_driver(driver, driver_exe_path)
+    except BaseException:
+        try:
+            driver.quit()
+        except Exception:
+            logger.debug("driver cleanup after failed setup raised", exc_info=True)
+        raise
+
+
 def get_webdriver(
     proxy: dict[str, Any] | None = None,
     stealth_mode: str | bool | None = None,
@@ -1884,26 +1918,7 @@ def get_webdriver(
             shutil.rmtree(user_data_dir, ignore_errors=True)
         raise
 
-    try:
-        driver._flaresolverr_profile = profile  # type: ignore[attr-defined]
-        _maybe_normalize_user_agent(driver, effective_stealth_mode)
-        _maybe_apply_stealth(driver, effective_stealth_mode)
-
-        # An explicit empty proxy ({url: ""}) asks for direct mode — a fresh
-        # browser is already direct, so no extension round-trip is needed.
-        if proxy is not None and not _is_proxy_empty(proxy):
-            apply_proxy_to_session(driver, proxy)
-
-        if not custom_chromium:
-            _save_patched_driver(driver, driver_exe_path)
-    except BaseException:
-        # The caller never gets the driver, so it cannot clean it up. The
-        # wrapped quit() also removes the temp profile/extension dirs.
-        try:
-            driver.quit()
-        except Exception:
-            logger.debug("driver cleanup after failed setup raised", exc_info=True)
-        raise
+    _finalize_new_driver(driver, proxy, custom_chromium, driver_exe_path, effective_stealth_mode, profile)
 
     return driver
 
