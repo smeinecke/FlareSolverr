@@ -326,6 +326,14 @@ def get_config_chrome_disable_optimizations() -> bool:
     return os.environ.get("CHROME_DISABLE_OPTIMIZATIONS", "false").lower() == "true"
 
 
+def get_config_chrome_enable_zygote() -> bool:
+    """CHROME_ENABLE_ZYGOTE=true drops --no-zygote so Chrome keeps its zygote
+    process. Renderers then fork from the zygote and share memory pages
+    copy-on-write with the browser process instead of being spawned fresh,
+    which matters in memory-constrained containers running many sessions."""
+    return os.environ.get("CHROME_ENABLE_ZYGOTE", "false").lower() == "true"
+
+
 def get_config_chrome_extra_flags() -> list[str]:
     raw = os.environ.get("CHROME_EXTRA_FLAGS", "").strip()
     if not raw:
@@ -773,7 +781,8 @@ def _build_chrome_options(
     options.add_argument("--disable-search-engine-choice-screen")
     options.add_argument("--disable-setuid-sandbox")
     options.add_argument("--disable-dev-shm-usage")
-    options.add_argument("--no-zygote")
+    if not get_config_chrome_enable_zygote():
+        options.add_argument("--no-zygote")
     options.add_argument("--disk-cache-size=1")
     options.add_argument("--media-cache-size=1")
     custom = _is_custom_chromium()

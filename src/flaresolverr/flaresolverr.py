@@ -348,7 +348,14 @@ if __name__ == "__main__":
                 max_parallel = utils.get_config_max_parallel_requests()
                 kwargs: dict[str, Any] = {"asyncore_use_poll": True}
                 if max_parallel:
-                    kwargs["threads"] = max_parallel
+                    # /v1 admission is capped by the semaphore, not the thread
+                    # pool. With threads == max_parallel, long-running solves
+                    # occupy every worker and /health//metrics queue behind
+                    # them until a solve finishes - measured 20s+ latency under
+                    # saturation, enough for orchestrator health checks to kill
+                    # the container (issue #267). Headroom threads cost little
+                    # while idle and keep the trivial endpoints responsive.
+                    kwargs["threads"] = max_parallel + 4
                 serve(handler, host=self.host, port=self.port, **kwargs)
 
         run(app, host=server_host, port=server_port, quiet=True, server=WaitressServerPoll)  # pyright: ignore[reportArgumentType]

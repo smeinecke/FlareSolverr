@@ -120,7 +120,7 @@ The `GET /health` endpoint returns the service status along with runtime metrics
 | SESSION_IDLE_TIMEOUT | 900                 | Maximum idle time of a session in seconds (default: 15 minutes). Sessions idle longer than this are automatically destroyed. Overrides per-session `sessionIdleTimeout`. Always active. |
 | SESSION_MAX_COUNT    | none                  | Maximum number of concurrent persistent sessions. New session creation above this limit is rejected with HTTP 429. |
 | SESSION_AUTO_PARK    | false                 | Navigate persistent sessions to `about:blank` after each request so the solved page stops consuming resources while idle. |
-| MAX_PARALLEL_REQUESTS | none                  | Maximum number of parallel requests processed at the same time. When exceeded, new requests receive HTTP 429 so clients can retry later. |
+| MAX_PARALLEL_REQUESTS | none                  | Maximum number of parallel requests processed at the same time. When exceeded, new requests receive HTTP 429 so clients can retry later. The web server keeps 4 headroom threads beyond this limit so `/health` and `/metrics` stay responsive while all solver workers are busy. |
 | FLARESOLVERR_INSTANCE_ID | local          | Stable lowercase owner identifier embedded in generated canonical session IDs. Must be unique for each independently addressable instance in a cluster. |
 | FLARESOLVERR_REQUIRE_SESSION_HEADER | false   | When true, session IDs supplied in a JSON body or DELETE path must also be sent identically in `X-FlareSolverr-Session`. Enable on clustered backends. |
 | AGENT_CHECK_PORT   | none                   | Port for the HAProxy agent-check TCP listener. When set, FlareSolverr starts a raw TCP socket that HAProxy can poll for load-state (`ready`/`drain`). The state reflects session saturation (`SESSION_MAX_COUNT`). |
@@ -130,6 +130,7 @@ The `GET /health` endpoint returns the service status along with runtime metrics
 | XVFB_COLORDEPTH    | 24                     | Color depth (bits per pixel) of the Xvfb virtual display. Common values: 8, 16, 24, 32. Only used in headless mode on Linux.          |
 | CHROME_DISABLE_OPTIMIZATIONS | false        | If `true`, skips all built-in Chrome optimization flags (e.g. `--renderer-process-limit=1`, `--disable-breakpad`, `--in-process-gpu`, `--disable-background-networking`, etc.) to use stock Chrome behavior. |
 | CHROME_EXTRA_FLAGS | none                   | Comma-separated list of extra Chrome CLI flags to append. Example: `CHROME_EXTRA_FLAGS=--single-process,--disable-gpu` |
+| CHROME_ENABLE_ZYGOTE | false                | If `true`, drops the default `--no-zygote` flag so Chrome keeps its zygote process. Renderer processes then fork from the zygote and share memory pages copy-on-write instead of being spawned fresh, reducing per-renderer memory in multi-session containers. |
 | ENABLE_CORE_DUMPS  | false                  | Keep the inherited `RLIMIT_CORE` limit so the server and Chromium can write core dumps. Default `false` disables core dumps process-wide on POSIX at startup - Chromium crashes can otherwise write multi-GB core files and exhaust the container volume (upstream issue #825). Set to `true` only for debugging. |
 
 Environment variables are set differently depending on the operating system. Some examples:
