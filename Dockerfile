@@ -1,7 +1,7 @@
 # Global ARG for the custom Chromium image; must be before all FROM to be usable in FROM.
 ARG CHROMIUM_STEALTH_IMAGE=ghcr.io/smeinecke/chromium-stealth:latest
 
-FROM python:3.13-slim-trixie AS dummy-packages
+FROM python:3.14-slim-trixie AS dummy-packages
 
 # Keep the current workaround until all target arches are validated without it.
 RUN apt-get update \
@@ -16,7 +16,7 @@ RUN apt-get update \
     && mv adwaita-icon-theme_*.deb /adwaita-icon-theme.deb \
     && rm -rf /var/lib/apt/lists/*
 
-FROM python:3.13-slim-trixie AS python-deps
+FROM python:3.14-slim-trixie AS python-deps
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
@@ -65,7 +65,7 @@ RUN mkdir -p /opt/chromium-dist && \
 # ---------------------------------------------------------------------------
 # Final runtime image
 # ---------------------------------------------------------------------------
-FROM python:3.13-slim-trixie
+FROM python:3.14-slim-trixie
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

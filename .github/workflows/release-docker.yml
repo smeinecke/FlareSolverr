@@ -114,7 +114,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
-            CHROMIUM_STEALTH_IMAGE=${{ matrix.platform == 'linux/amd64' && 'ghcr.io/smeinecke/chromium-stealth:latest' || 'python:3.13-slim-trixie' }}
+            CHROMIUM_STEALTH_IMAGE=${{ matrix.platform == 'linux/amd64' && 'ghcr.io/smeinecke/chromium-stealth:latest' || 'python:3.14-slim-trixie' }}
 
       - name: Verify font coherence in the built image
         # Font substitution coherence (issues #240/#243) is packaging-level:
