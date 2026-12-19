@@ -1466,6 +1466,37 @@ def test_configure_headless_starts_xvfb_for_uc_path(monkeypatch):
     assert calls == ["xvfb"]
 
 
+def test_configure_headless_windows_headfull_hides_window_by_default(monkeypatch):
+    """HEADLESS=false on Windows hides the window unless HIDE_WINDOW=false (issue #268)."""
+    monkeypatch.setattr(utils.os, "name", "nt")
+    monkeypatch.setenv("HEADLESS", "false")
+    monkeypatch.delenv("HIDE_WINDOW", raising=False)
+    assert utils._configure_headless() is True
+
+
+def test_configure_headless_windows_headfull_hide_window_opt_out(monkeypatch):
+    monkeypatch.setattr(utils.os, "name", "nt")
+    monkeypatch.setenv("HEADLESS", "false")
+    monkeypatch.setenv("HIDE_WINDOW", "false")
+    assert utils._configure_headless() is False
+
+
+def test_configure_headless_windows_headless_always_hidden(monkeypatch):
+    monkeypatch.setattr(utils.os, "name", "nt")
+    monkeypatch.setenv("HEADLESS", "true")
+    monkeypatch.setenv("HIDE_WINDOW", "false")
+    assert utils._configure_headless() is True
+
+
+def test_configure_headless_windows_never_starts_xvfb(monkeypatch):
+    calls = []
+    monkeypatch.setattr(utils.os, "name", "nt")
+    monkeypatch.setenv("HEADLESS", "true")
+    monkeypatch.setattr(utils, "start_xvfb_display", lambda: calls.append("xvfb"))
+    utils._configure_headless()
+    assert calls == []
+
+
 def test_configure_headless_headed_never_starts_xvfb(monkeypatch):
     calls = []
     monkeypatch.setattr(utils.os, "name", "posix")
