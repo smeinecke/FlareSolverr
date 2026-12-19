@@ -28,6 +28,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,7 @@ import selenium.webdriver.remote.command
 import selenium.webdriver.remote.webdriver
 
 from .cdp import CDP
+from .dprocess import REGISTERED
 from .dprocess import start_detached
 from .options import ChromeOptions
 from .patcher import IS_POSIX
@@ -65,30 +67,34 @@ logger = logging.getLogger("uc")
 logger.setLevel(logging.getLogger().getEffectiveLevel())
 
 
-def _kill_process_group(pid: int, sig: int) -> None:
-    """Kill a process and all children in its process group.
+def _is_process_alive(pid: int) -> bool:
+    """Best-effort liveness check for a process we may not own.
 
-    Chrome is started with ``start_new_session=True`` (setsid), so its
-    PGID == PID.  Killing the entire group is critical on FreeBSD where
-    Chrome child processes don't auto-die when the parent is killed —
-    FreeBSD lacks ``prctl(PR_SET_PDEATHSIG)`` — so they would otherwise
-    become orphaned and leak (issue #90).
+    A zombie counts as dead: the detached browser is not our child, so we
+    cannot reap it - init (or the container's PID 1) does. On Linux the
+    zombie state is read from /proc; elsewhere, or when procfs is not
+    mounted, a signal-zero check is used. Permission denial is not proof
+    of exit.
     """
+    if not pid or pid <= 0:
+        return False
+    if sys.platform.startswith("linux") and os.path.isdir("/proc"):
+        try:
+            with open("/proc/%d/stat" % pid) as fs:
+                return fs.read().rsplit(")", 1)[1].split()[0] != "Z"
+        except FileNotFoundError:
+            return False
+        except (OSError, IndexError):
+            pass
     try:
-        pgid = os.getpgid(pid)
-        if pgid == pid:
-            os.killpg(pgid, sig)
-        else:
-            os.kill(pid, sig)
-        return
-    except (ProcessLookupError, OSError):
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
         pass
-    # Process may already be dead; try killpg with pid as pgid (valid
-    # for session leaders even after the leader has exited).
-    try:
-        os.killpg(pid, sig)
-    except (ProcessLookupError, OSError):
-        pass
+    return True
 
 
 class Chrome(selenium.webdriver.chrome.webdriver.WebDriver):
@@ -308,32 +314,43 @@ class Chrome(selenium.webdriver.chrome.webdriver.WebDriver):
             desired_capabilities = options.to_capabilities()
         self.browser_pid = self._start_browser_process(options, use_subprocess, windows_headless, browser_env=browser_env)
 
-        if not self.patcher:
-            raise RuntimeError("Patcher not initialized")
-        service = selenium.webdriver.chromium.service.ChromiumService(self.patcher.executable_path, env=browser_env)
+        # From here on the browser is running: if anything below fails the
+        # caller never gets a reference to this instance, so it has to clean
+        # up after itself or the browser keeps running (issue #252).
+        try:
+            if not self.patcher:
+                raise RuntimeError("Patcher not initialized")
+            service = selenium.webdriver.chromium.service.ChromiumService(self.patcher.executable_path, env=browser_env)
 
-        super().__init__(
-            service=service,  # type: ignore[arg-type]
-            options=options,  # type: ignore[arg-type]
-            keep_alive=keep_alive,
-        )
+            super().__init__(
+                service=service,  # type: ignore[arg-type]
+                options=options,  # type: ignore[arg-type]
+                keep_alive=keep_alive,
+            )
 
-        self.reactor = None
+            self.reactor = None
 
-        if enable_cdp_events:
-            if logging.getLogger().getEffectiveLevel() == logging.DEBUG:
-                logging.getLogger("selenium.webdriver.remote.remote_connection").setLevel(20)
-            reactor = Reactor(self)
-            reactor.start()
-            self.reactor = reactor
+            if enable_cdp_events:
+                if logging.getLogger().getEffectiveLevel() == logging.DEBUG:
+                    logging.getLogger("selenium.webdriver.remote.remote_connection").setLevel(20)
+                reactor = Reactor(self)
+                reactor.start()
+                self.reactor = reactor
 
-        if advanced_elements:
-            self._web_element_cls = UCWebElement
-        else:
-            self._web_element_cls = WebElement
+            if advanced_elements:
+                self._web_element_cls = UCWebElement
+            else:
+                self._web_element_cls = WebElement
 
-        if headless or getattr(options, "headless", None):
-            self._configure_headless()
+            if headless or getattr(options, "headless", None):
+                self._configure_headless()
+        except BaseException:
+            logger.debug("failed to start the webdriver, closing the browser")
+            try:
+                self.quit()
+            except Exception:
+                logger.debug("browser cleanup after failed start raised", exc_info=True)
+            raise
 
     def _initialize_patcher(self, driver_executable_path, patcher_force_close, version_main, user_multi_procs):
         self.patcher = Patcher(
@@ -516,6 +533,10 @@ class Chrome(selenium.webdriver.chrome.webdriver.WebDriver):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             close_fds=IS_POSIX,
+            # Own session on POSIX so the browser and its children form a
+            # private process group we can signal without ever touching the
+            # server's group.
+            start_new_session=IS_POSIX,
             startupinfo=startupinfo,
             env=browser_env,
         )
@@ -789,9 +810,12 @@ class Chrome(selenium.webdriver.chrome.webdriver.WebDriver):
             ce = getattr(self, 'command_executor', None)
             if ce is not None and not isinstance(ce, str) and hasattr(ce, 'close'):
                 ce.close()
+        except (AttributeError, RuntimeError, OSError):
+            pass
+        try:
             self.service.process.wait(5)
             logger.debug("webdriver process ended")
-        except (AttributeError, RuntimeError, OSError):
+        except (AttributeError, RuntimeError, OSError, subprocess.TimeoutExpired):
             pass
         try:
             if self.reactor is not None:
@@ -799,36 +823,13 @@ class Chrome(selenium.webdriver.chrome.webdriver.WebDriver):
             logger.debug("shutting down reactor")
         except AttributeError:
             pass
-        try:
-            _kill_process_group(self.browser_pid, 15)
-            logger.debug("gracefully closed browser")
-        except Exception as e:  # noqa
-            pass
-        # Wait for the browser process to actually die before attempting
-        # to remove the temp profile, otherwise rmtree fails with
-        # "Device or resource busy" / "Text file busy".
-        try:
-            if hasattr(self, "browser_pid"):
-                deadline = time.monotonic() + 3
-                while time.monotonic() < deadline:
-                    try:
-                        os.kill(self.browser_pid, 0)
-                    except (ProcessLookupError, OSError):
-                        break
-                    time.sleep(0.1)
-                else:
-                    # Still alive after 3s: escalate to SIGKILL the
-                    # entire process group (issue #90).
-                    try:
-                        _kill_process_group(self.browser_pid, 9)
-                        logger.debug("sent SIGKILL to browser process group")
-                    except (ProcessLookupError, OSError):
-                        pass
-                    # Brief wait after SIGKILL
-                    time.sleep(0.5)
-        except Exception:
-            pass
-        if hasattr(self, "keep_user_data_dir") and hasattr(self, "user_data_dir") and not self.keep_user_data_dir:
+        self._terminate_browser()
+        if (
+            hasattr(self, "keep_user_data_dir")
+            and hasattr(self, "user_data_dir")
+            and not self.keep_user_data_dir
+            and os.path.isdir(self.user_data_dir)
+        ):
             for _ in range(10):
                 try:
                     shutil.rmtree(self.user_data_dir, ignore_errors=False)
@@ -856,6 +857,89 @@ class Chrome(selenium.webdriver.chrome.webdriver.WebDriver):
         # dereference patcher, so patcher can start cleaning up as well.
         # this must come last, otherwise it will throw 'in use' errors
         self.patcher = None
+
+    def _terminate_browser(self, term_timeout=3, kill_timeout=3):
+        """Stop the browser started by __init__ and every process it spawned.
+
+        Both launch paths put the browser in its own session on POSIX
+        (``start_detached`` and the direct ``Popen`` use ``start_new_session``),
+        so its pid is also its process group id: the whole tree (renderers,
+        gpu, crashpad...) is signalled at once. Killing the entire group is
+        critical on FreeBSD where child processes do not auto-die with the
+        parent - FreeBSD lacks ``prctl(PR_SET_PDEATHSIG)`` - so they would
+        otherwise be orphaned and leak (issue #90). A browser that does not
+        exit within ``term_timeout`` seconds after SIGTERM (stalled,
+        overloaded or ignoring it) is killed with SIGKILL so the profile
+        can be removed.
+
+        The pid is claimed once: ``self.browser_pid`` is cleared before any
+        signal and removed from the detached-launch ``REGISTERED`` list, so
+        neither a repeated ``quit()`` nor the ``atexit`` handler can signal a
+        pid that may have been reused meanwhile.
+        """
+        pid = getattr(self, "browser_pid", None)
+        self.browser_pid = None
+        if not pid or pid <= 0:
+            return
+        try:
+            REGISTERED.remove(pid)
+        except ValueError:
+            pass
+
+        if not IS_POSIX:
+            try:
+                os.kill(pid, signal.SIGTERM)
+                logger.debug("gracefully closed browser")
+            except (ProcessLookupError, OSError):
+                pass
+            return
+
+        def _reap():
+            # Reap the browser if it was our direct child (use_subprocess
+            # launch); detached browsers are reaped by init, so waitpid
+            # raises then.
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except (ChildProcessError, OSError):
+                pass
+
+        try:
+            group = os.getpgid(pid) == pid and pid != os.getpgrp()
+        except OSError:
+            # already gone
+            _reap()
+            return
+
+        def _signal(sig):
+            try:
+                if group:
+                    os.killpg(pid, sig)
+                else:
+                    os.kill(pid, sig)
+                return True
+            except (ProcessLookupError, OSError):
+                return False
+
+        if not _signal(signal.SIGTERM):
+            _reap()
+            return
+        deadline = time.monotonic() + term_timeout
+        while _is_process_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if _is_process_alive(pid):
+            logger.debug("browser did not exit after SIGTERM, killing it")
+            _signal(signal.SIGKILL)
+            deadline = time.monotonic() + kill_timeout
+            while _is_process_alive(pid) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            if _is_process_alive(pid):
+                logger.debug("browser pid %d did not die after SIGKILL", pid)
+        elif group:
+            # the browser is gone, do not leave any of its children behind
+            _signal(signal.SIGKILL)
+
+        _reap()
+        logger.debug("closed browser")
 
     def __getattribute__(self, item):
         if not super().__getattribute__("debug"):
