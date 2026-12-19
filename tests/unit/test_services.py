@@ -160,6 +160,35 @@ class TestCloudflareService:
         driver = _make_driver(find_elements=[])
         assert svc.detect(driver) is False
 
+    def test_detect_clean_page_uses_single_batched_query(self, svc):
+        driver = _make_driver(find_elements=[])
+        svc.detect(driver)
+        assert driver.find_elements.call_count == 1
+        selector = driver.find_elements.call_args[0][1]
+        assert "#cf-challenge-running" in selector
+        assert "#turnstile-wrapper" in selector
+        assert ", " in selector
+
+    def test_detect_identifies_matching_selector_on_hit(self, svc, caplog):
+        import logging as pylog
+
+        def side_effect(by, value):
+            # Batched list hits; individual lookup only matches one selector.
+            if ", " in value:
+                return [MagicMock()]
+            return [MagicMock()] if value == "#turnstile-wrapper" else []
+
+        driver = _make_driver()
+        driver.find_elements.side_effect = side_effect
+        with caplog.at_level(pylog.INFO):
+            assert svc.detect(driver) is True
+        assert "Selector found: #turnstile-wrapper" in caplog.text
+
+    def test_detect_query_exception_returns_false(self, svc):
+        driver = _make_driver()
+        driver.find_elements.side_effect = WebDriverException("aborted by navigation")
+        assert svc.detect(driver) is False
+
     @patch("flaresolverr.services.cloudflare.time.sleep")
     @patch("flaresolverr.services.cloudflare._random_delay", return_value=0.01)
     def test_resolve_clicks_verify_and_waits(self, mock_delay, mock_sleep, svc):
@@ -383,6 +412,12 @@ class TestDDoSGuardService:
         driver.find_elements.side_effect = lambda _by, selector: [object()] if "ddg-captcha-page" in selector else []
         with pytest.raises(DDoSGuardManualCaptchaError, match="manual captcha"):
             svc.resolve(driver)
+
+    def test_has_selector_uses_single_batched_query(self, svc):
+        driver = _make_driver(find_elements=[])
+        assert svc._has_selector(driver, ["a", "b", "c"]) is False
+        assert driver.find_elements.call_count == 1
+        assert driver.find_elements.call_args[0][1] == "a, b, c"
 
     def test_title_wait_is_case_insensitive(self):
         assert _wait_for_title_change(_make_driver(title="DDOS-GUARD"), "DDoS-Guard", timeout=0.01) is False

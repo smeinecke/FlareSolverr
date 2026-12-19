@@ -45,14 +45,14 @@ class DDoSGuardService(ChallengeService):
     name = "ddos_guard"
 
     def _has_selector(self, driver: BrowserContext, selectors: list[str]) -> bool:
-        for selector in selectors:
-            try:
-                if len(driver.find_elements(By.CSS_SELECTOR, selector)) > 0:
-                    return True
-            except Exception:  # noqa: BLE001
-                logger.debug("DDoS-Guard detect: failed to query selector during navigation")
-                continue
-        return False
+        # One selector-list round trip instead of one query per selector; a
+        # query failure here is a driver/navigation race that would hit every
+        # individual query alike, so per-selector isolation never helped.
+        try:
+            return len(driver.find_elements(By.CSS_SELECTOR, ", ".join(selectors))) > 0
+        except Exception:  # noqa: BLE001
+            logger.debug("DDoS-Guard detect: failed to query selector during navigation")
+            return False
 
     def _raise_if_manual_captcha(self, driver: BrowserContext) -> None:
         if self._has_selector(driver, DDOS_GUARD_CAPTCHA_SELECTORS):
