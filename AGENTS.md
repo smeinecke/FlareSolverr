@@ -94,6 +94,11 @@ npm run build
 - `navigator.mediaDevices.enumerateDevices` is handled natively by the `--stealth-no-media-devices` C++ patch (Patch 11). No JS shim is used.
 - GPU / graphics identity is collected by `tests/integration/test_gpu_architecture.py` using CDP `SystemInfo.getInfo` and cross-realm page probes. The native WebGL vendor/renderer spoof (Patch 3) and the stale `--use-gl=swiftshader` flag have been removed; the custom build now exposes the natural ANGLE/GPU identity. In `--headless=new` the GPU process is disabled, but renderer-side WebGL works via SwANGLE (same as stock headless, requires `vk_swiftshader_icd.json` + `libvulkan.so.1` shipped next to `libvk_swiftshader.so`); WebGPU remains unavailable. With a real display WebGL `UNMASKED_VENDOR/RENDERER` match the actual backend, making the graphics stack internally coherent.
 
+## Host environment gotchas
+
+- `/usr/local/sbin/timeout` on the dev host is a symlink to `sysbox`, not GNU coreutils timeout - it mangles arguments and fails with `Failed to launch exec: "<duration>"`. Use `docker exec` timeouts, python-level timeouts, or a explicit coreutils path instead of relying on `timeout` on this host.
+- Chromium aborts flakily at startup/attach when zero fonts exist on the system (verified on Chromium 160 in a minimal trixie container: 5/5 devtools-attach failures fontless vs 5/5 success with fonts). The error surface is opaque ("invalid session id ... browser has closed the connection"), never mentioning fonts. INSTALL.md's dependency list includes fontconfig+fonts-liberation2; the official Docker image ships fonts-liberation2/crosextra deliberately. When a minimal-environment install shows devtools attach failures, check `fc-list | wc -l` first.
+
 ## External Checks
 
 The `bot-web-challenge` integration tests (`test_bot_challenge.py`) pass with only a `weak` `outer-eq-inner` finding and an `info`-level `runtime-api:integrity` finding for a page-local `console.log` wrapper.
