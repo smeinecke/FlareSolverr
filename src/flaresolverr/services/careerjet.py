@@ -55,6 +55,11 @@ RESOLVE_TIMEOUT_SECONDS = 45
 REJECTION_GRACE_SECONDS = 15
 CLICK_COOLDOWN_SECONDS = 8.0
 POLL_SECONDS = 0.5
+# A reload (success or the 409 expired-challenge retry) leaves a window where
+# the probe evaluates on the new document before its body is parsed - zero
+# markers without the challenge being cleared. Only treat the interstitial as
+# gone when probes stay markerless for this span.
+CLEAR_CONFIRM_SECONDS = 1.5
 
 
 class CareerjetService(ChallengeService):
@@ -71,19 +76,31 @@ class CareerjetService(ChallengeService):
         grace_end = time.monotonic() + get_config_challenge_probe_grace()
         last_click_ts = 0.0
         rejected_since: float | None = None
+        clear_since: float | None = None
         while True:
             now = time.monotonic()
             state = self._probe(driver)
-            if state is not None and not self._has_markers(state):
-                # Interstitial markers gone - the post-verification reload landed.
-                return
             if now >= deadline:
                 detail = "token rejected by captcha.careerjet.net" if rejected_since is not None else "verification flow did not complete"
                 raise RuntimeError(f"Careerjet captcha not cleared within {RESOLVE_TIMEOUT_SECONDS}s ({detail})")
-            if state is None:
-                # Navigation in progress - likely the post-verify reload.
+            if state is not None and not self._has_markers(state):
+                if clear_since is not None and now - clear_since >= CLEAR_CONFIRM_SECONDS:
+                    # Interstitial markers durably gone - the post-verification
+                    # reload landed on the real page.
+                    return
+                if clear_since is None:
+                    clear_since = now
                 time.sleep(POLL_SECONDS)
                 continue
+            if state is None:
+                # Navigation in progress - likely the post-verify reload. The
+                # clear-confirmation window is kept: probe errors neither prove
+                # nor disprove which page the reload is bringing up.
+                time.sleep(POLL_SECONDS)
+                continue
+            # Markers present again (e.g. the 409 reload served a fresh
+            # interstitial) - any pending clear confirmation is void.
+            clear_since = None
             if state["rejected"]:
                 if rejected_since is None:
                     rejected_since = now

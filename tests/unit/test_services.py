@@ -1210,11 +1210,25 @@ class TestCareerjetService:
             "rejected": rejected,
         }
 
+    @pytest.fixture(autouse=True)
+    def _instant_clear_confirm(self, monkeypatch):
+        """Skip the 1.5s clear-confirmation window in tests that don't target it."""
+        monkeypatch.setattr("flaresolverr.services.careerjet.CLEAR_CONFIRM_SECONDS", 0)
+
     @staticmethod
     def _probe_driver(probe_values):
-        """Driver mock whose execute_script returns queued probe states."""
+        """Driver mock whose execute_script returns queued probe states,
+        repeating the final state indefinitely. Exception values are raised."""
         driver = MagicMock()
-        driver.execute_script.side_effect = list(probe_values)
+        queue = list(probe_values)
+
+        def next_state(script, *args):
+            value = queue.pop(0) if len(queue) > 1 else queue[0]
+            if isinstance(value, BaseException):
+                raise value
+            return value
+
+        driver.execute_script.side_effect = next_state
         return driver
 
     def test_name(self, svc):
@@ -1293,11 +1307,12 @@ class TestCareerjetService:
     @patch("flaresolverr.services.careerjet.time.sleep")
     def test_resolve_survives_probe_error(self, mock_sleep, svc):
         """execute_script failing mid-reload is treated as a transition."""
-        driver = MagicMock()
-        driver.execute_script.side_effect = [
-            WebDriverException("no such execution context"),
-            self._state(apiScript=False, callbackHook=False),
-        ]
+        driver = self._probe_driver(
+            [
+                WebDriverException("no such execution context"),
+                self._state(apiScript=False, callbackHook=False),
+            ]
+        )
         svc.resolve(driver)
 
     @patch("flaresolverr.services.careerjet.time.sleep")
@@ -1333,6 +1348,35 @@ class TestCareerjetService:
         driver = self._probe_driver([self._state()])
         with pytest.raises(RuntimeError, match="not cleared"):
             svc.resolve(driver)
+
+    @patch("flaresolverr.services.careerjet.time.sleep")
+    def test_resolve_does_not_return_on_marker_flicker(self, mock_sleep, svc):
+        """The 409 expired-challenge path reloads the same interstitial. During
+        the reload the probe can evaluate on the unparsed document (zero markers)
+        - resolve must not treat that flicker as a cleared challenge."""
+        driver = self._probe_driver(
+            [
+                self._state(apiScript=False, callbackHook=False),  # partial DOM mid-reload
+                self._state(),  # reloaded fresh interstitial
+                self._state(apiScript=False, callbackHook=False),  # real clear
+            ]
+        )
+        svc.resolve(driver)
+        # A premature return at the first markerless probe would consume only
+        # one probe; the flicker reset must drive further probes.
+        assert driver.execute_script.call_count >= 4
+
+    @patch("flaresolverr.services.careerjet.time.sleep")
+    def test_clear_requires_confirmation_window(self, mock_sleep, svc, monkeypatch):
+        """The first markerless probe only starts the confirmation window."""
+        monkeypatch.setattr("flaresolverr.services.careerjet.CLEAR_CONFIRM_SECONDS", 1.5)
+        clock = [1000.0]
+        monkeypatch.setattr("flaresolverr.services.careerjet.time.monotonic", lambda: clock[0])
+        mock_sleep.side_effect = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        driver = self._probe_driver([self._state(apiScript=False, callbackHook=False)])
+        svc.resolve(driver)
+        # t=1000.0 starts the window; polls at 0.5s steps reach 1.5s on the 4th probe.
+        assert driver.execute_script.call_count == 4
 
     def test_get_debug_info(self, svc):
         driver = MagicMock()
