@@ -1049,7 +1049,12 @@ def _configure_headless(options: "uc.ChromeOptions | None" = None) -> bool:
     if os.name == "nt":
         return True
 
-    start_xvfb_display()
+    # Custom Chromium is launched with --headless=new below, which needs no
+    # display at all. Only the undetected-chromedriver path runs a headed
+    # browser inside the virtual display, so Xvfb is not a hard dependency
+    # for custom builds (issue #255).
+    if not _is_custom_chromium():
+        start_xvfb_display()
     return False
 
 
