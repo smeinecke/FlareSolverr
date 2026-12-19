@@ -5,41 +5,69 @@ shadow root, so it is located through DOM.getDocument with pierce=True and
 clicked with real Input.dispatchMouseEvent events - untrusted JS clicks are
 rejected by Turnstile. Only Chromium-family backends implement CDP; other
 backends raise NotImplementedError which the callers treat as "not found".
+
+Exact checkbox targeting (locate_turnstile) is ported from the locator part of
+FlareSolverr/FlareSolverr#1735: the widget iframe is an out-of-process frame,
+so its DOM is not reachable from the page session - the frame target is found
+via the browser's /json/list endpoint and scanned over a separate websocket
+session. When the probe is unavailable the fixed-offset geometry click is kept
+as a fallback.
 """
 
+import json
 import logging
 import random
 import time
+from urllib.parse import urlparse
+
+import requests
+from websockets.sync.client import connect
 
 from flaresolverr.backends.browser_context import BrowserContext
 
 logger = logging.getLogger(__name__)
 
 TURNSTILE_IFRAME_SRC = "challenges.cloudflare.com"
+# interactive widgets are served from the challenge-platform path; other
+# challenges.cloudflare.com iframes (e.g. feedback/report frames) are ignored
+TURNSTILE_FRAME_PATH = "/cdn-cgi/challenge-platform/"
 
 # Human-simulation jitter uses the OS CSPRNG - the stdlib Mersenne Twister is
 # flagged by bandit (B311) and SystemRandom is the documented alternative.
 _rng = random.SystemRandom()
 
 
+def _node_attrs(node: dict) -> dict:
+    attrs = node.get("attributes") or []
+    return dict(zip(attrs[::2], attrs[1::2]))
+
+
+def _iter_dom_nodes(node: dict):
+    yield node
+    for key in ("children", "shadowRoots"):
+        for child in node.get(key) or ():
+            yield from _iter_dom_nodes(child)
+    content_doc = node.get("contentDocument")
+    if content_doc:
+        yield from _iter_dom_nodes(content_doc)
+
+
 def _find_turnstile_iframes(node: dict, found: list) -> None:
     # DOM.getDocument with pierce=True includes closed shadow roots, where Turnstile hides its iframe
-    if node.get("nodeName") == "IFRAME":
-        attrs = node.get("attributes", [])
-        src = dict(zip(attrs[::2], attrs[1::2])).get("src", "")
-        if TURNSTILE_IFRAME_SRC in src:
-            found.append(node["backendNodeId"])
-    for key in ("children", "shadowRoots"):
-        for child in node.get(key, []):
-            _find_turnstile_iframes(child, found)
-    if "contentDocument" in node:
-        _find_turnstile_iframes(node["contentDocument"], found)
+    for child in _iter_dom_nodes(node):
+        if child.get("nodeName") == "IFRAME" and TURNSTILE_IFRAME_SRC in _node_attrs(child).get("src", ""):
+            found.append(child["backendNodeId"])
 
 
-def _turnstile_iframes(driver: BrowserContext) -> list:
-    doc = driver.execute_cdp_cmd("DOM.getDocument", {"depth": -1, "pierce": True})
+def _document_root(driver: BrowserContext) -> dict:
+    return (driver.execute_cdp_cmd("DOM.getDocument", {"depth": -1, "pierce": True}) or {}).get("root") or {}
+
+
+def _turnstile_iframes(driver: BrowserContext, root: dict | None = None) -> list:
+    if root is None:
+        root = _document_root(driver)
     iframes = []
-    _find_turnstile_iframes(doc["root"], iframes)
+    _find_turnstile_iframes(root, iframes)
     return iframes
 
 
@@ -59,8 +87,8 @@ def _iframe_rect(driver: BrowserContext, backend_node_id: int) -> tuple | None:
     return rect
 
 
-def _visible_turnstile_rect(driver: BrowserContext) -> tuple:
-    for backend_node_id in _turnstile_iframes(driver):
+def _visible_turnstile_rect(driver: BrowserContext, root: dict | None = None) -> tuple:
+    for backend_node_id in _turnstile_iframes(driver, root):
         try:
             driver.execute_cdp_cmd("DOM.scrollIntoViewIfNeeded", {"backendNodeId": backend_node_id})
         except Exception as e:  # noqa: BLE001
@@ -98,6 +126,135 @@ def _human_click(driver: BrowserContext, x: float, y: float) -> None:
     _mouse_event(driver, "mousePressed", x, y)
     time.sleep(_rng.uniform(0.05, 0.12))
     _mouse_event(driver, "mouseReleased", x, y)
+
+
+def _debugger_address(driver: BrowserContext) -> str | None:
+    try:
+        caps = driver.capabilities or {}
+    except Exception:  # noqa: BLE001
+        return None
+    return (caps.get("goog:chromeOptions") or {}).get("debuggerAddress")
+
+
+def _frame_cdp(ws, call_id: int, method: str, params: dict | None = None) -> dict:
+    ws.send(json.dumps({"id": call_id, "method": method, "params": params or {}}))
+    while True:
+        reply = json.loads(ws.recv(timeout=2))
+        if reply.get("id") == call_id:
+            if "error" in reply:
+                raise RuntimeError(f"{method}: {reply['error']}")
+            return reply.get("result") or {}
+
+
+def _is_challenge_iframe(node: dict) -> bool:
+    if node.get("nodeName") != "IFRAME":
+        return False
+    parsed = urlparse(_node_attrs(node).get("src", ""))
+    return parsed.hostname == TURNSTILE_IFRAME_SRC and TURNSTILE_FRAME_PATH in parsed.path
+
+
+def _frame_checkbox_position(driver: BrowserContext, ws, frame_node: dict) -> tuple | bool:
+    """Scans one frame target for a clickable checkbox.
+
+    Returns (x, y) viewport coordinates for a clickable checkbox, or False when
+    the frame DOM was loaded but no clickable checkbox exists right now."""
+    frame_doc = _frame_cdp(ws, 1, "DOM.getDocument", {"depth": -1, "pierce": True}).get("root") or {}
+    call_id = 2
+    for node in _iter_dom_nodes(frame_doc):
+        if node.get("nodeName", "").upper() != "INPUT" or _node_attrs(node).get("type", "").lower() != "checkbox":
+            continue
+        key = "backendNodeId" if node.get("backendNodeId") else "nodeId"
+        try:
+            checked, disabled, call_id = _checkbox_state(ws, node[key], key, call_id)
+            if checked or disabled:
+                continue
+            box = _frame_cdp(ws, call_id, "DOM.getBoxModel", {key: node[key]})
+            call_id += 1
+        except Exception as e:  # noqa: BLE001
+            # one uninspectable checkbox (detached, display:none) must not
+            # abort the scan of the remaining inputs in this frame
+            logger.debug("Turnstile checkbox inspection failed: %s", e)
+            continue
+        content = (box.get("model") or {}).get("content")
+        if not content:
+            continue
+        iframe_box = driver.execute_cdp_cmd("DOM.getBoxModel", {"backendNodeId": frame_node["backendNodeId"]})
+        border = (iframe_box.get("model") or {}).get("border")
+        if not border:
+            continue
+        xs, ys = content[0::2], content[1::2]
+        x = min(border[0::2]) + (min(xs) + max(xs)) / 2.0
+        y = min(border[1::2]) + (min(ys) + max(ys)) / 2.0
+        return (x, y)
+    return False
+
+
+def _checkbox_state(ws, node_ref: int, key: str, call_id: int) -> tuple:
+    """Resolves one checkbox node and reads its checked/disabled state.
+
+    Returns (checked, disabled, next_call_id)."""
+    resolved = _frame_cdp(ws, call_id, "DOM.resolveNode", {key: node_ref})
+    object_id = (resolved.get("object") or {}).get("objectId")
+    if not object_id:
+        raise RuntimeError("DOM.resolveNode returned no object")
+    state = _frame_cdp(
+        ws,
+        call_id + 1,
+        "Runtime.callFunctionOn",
+        {
+            "objectId": object_id,
+            "functionDeclaration": "function(){return {checked:!!this.checked,disabled:!!this.disabled}}",
+            "returnByValue": True,
+        },
+    )
+    value = (state.get("result") or {}).get("value") or {}
+    return bool(value.get("checked")), bool(value.get("disabled")), call_id + 2
+
+
+def locate_turnstile(driver: BrowserContext, root: dict | None = None) -> tuple | bool | None:
+    """Locates the Turnstile checkbox by attaching to the widget's frame target.
+
+    Returns (x, y) viewport coordinates of a clickable checkbox, False when a
+    challenge widget is present but authoritative scans found no clickable
+    checkbox (verifying, solved or disabled), or None when the exact probe could
+    not run (no debuggerAddress, no frame target, transport errors) and the
+    caller should fall back to geometry-based targeting."""
+    if root is None:
+        root = _document_root(driver)
+    debugger_address = _debugger_address(driver)
+    if not debugger_address:
+        return None
+    try:
+        targets = requests.get(f"http://{debugger_address}/json/list", timeout=2).json()
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Turnstile frame-target listing failed: %s", e)
+        return None
+    if not isinstance(targets, list):
+        return None
+    targets_by_id = {t.get("id"): t for t in targets if isinstance(t, dict)}
+    saw_widget = False
+    scanned = False
+    for node in _iter_dom_nodes(root):
+        if not _is_challenge_iframe(node):
+            continue
+        saw_widget = True
+        frame_id = node.get("frameId") or (node.get("contentDocument") or {}).get("frameId")
+        target = targets_by_id.get(frame_id) if frame_id else None
+        ws_url = (target or {}).get("webSocketDebuggerUrl")
+        if not ws_url:
+            continue
+        try:
+            with connect(ws_url, open_timeout=1, close_timeout=1) as ws:
+                result = _frame_checkbox_position(driver, ws, node)
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Turnstile frame probe failed: %s", e)
+            continue
+        scanned = True
+        if result is not False:
+            return result
+    # authoritative answer only when at least one frame DOM was scanned;
+    # otherwise the probe is inconclusive and the geometry fallback applies
+    return False if saw_widget and scanned else None
 
 
 def get_turnstile_response(driver: BrowserContext) -> str | None:
@@ -151,24 +308,48 @@ def wait_for_turnstile(driver: BrowserContext, timeout: float) -> bool:
 def click_turnstile(driver: BrowserContext, ready_timeout: float = 10) -> bool:
     """
     Clicks the Cloudflare Turnstile checkbox with real (trusted) mouse events sent through CDP.
-    Waits until the widget is rendered and its position is stable before clicking.
-    Returns True if a Turnstile checkbox was clicked.
+
+    The exact frame probe (locate_turnstile) is tried first: it clicks the real
+    checkbox coordinates and suppresses blind clicks while the widget is
+    verifying or already solved. When the probe cannot run, the widget's fixed
+    checkbox offset is used once the iframe position is stable.
+
+    Returns True when a checkbox was clicked, or when a widget was observed in
+    a non-interactive state (the caller's keyboard fallback would risk
+    unchecking a solved widget). Returns False only when no widget is reachable.
     """
     deadline = time.time() + ready_timeout
     previous_rect = None
+    widget_seen = False
     try:
         while time.time() < deadline:
-            backend_node_id, rect = _visible_turnstile_rect(driver)
-            if rect and previous_rect and max(abs(a - b) for a, b in zip(rect, previous_rect)) < 1:
-                # the widget shows a spinner while it loads, give it time to show the checkbox
-                time.sleep(_rng.uniform(1.0, 2.0))
-                rect = _iframe_rect(driver, backend_node_id) or rect
-                x, y = _checkbox_position(rect)
+            # one heavy pierced document scan per iteration, shared by the
+            # exact probe and the geometry fallback - a second scan forces
+            # layout on the live challenge page and stalls auto-verification
+            root = _document_root(driver)
+            loc = locate_turnstile(driver, root)
+            if isinstance(loc, tuple):
+                x, y = loc
                 _human_click(driver, x, y)
-                logger.debug(f"Turnstile checkbox clicked at ({x:.0f}, {y:.0f})")
+                logger.debug(f"Turnstile checkbox clicked (exact) at ({x:.0f}, {y:.0f})")
                 return True
-            previous_rect = rect
+            if loc is False:
+                widget_seen = True
+            else:
+                backend_node_id, rect = _visible_turnstile_rect(driver, root)
+                if rect and previous_rect and max(abs(a - b) for a, b in zip(rect, previous_rect)) < 1:
+                    # the widget shows a spinner while it loads, give it time to show the checkbox
+                    time.sleep(_rng.uniform(1.0, 2.0))
+                    rect = _iframe_rect(driver, backend_node_id) or rect
+                    x, y = _checkbox_position(rect)
+                    _human_click(driver, x, y)
+                    logger.debug(f"Turnstile checkbox clicked at ({x:.0f}, {y:.0f})")
+                    return True
+                previous_rect = rect
             time.sleep(0.4)
+        if widget_seen:
+            logger.debug("Turnstile widget observed without a clickable checkbox")
+            return True
         logger.debug("Turnstile widget not visible or not stable")
     except Exception as e:  # noqa: BLE001
         logger.debug(f"Turnstile click failed: {e}")
