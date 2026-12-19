@@ -285,6 +285,10 @@ if __name__ == "__main__":
         logger.warning("API_TOKEN is not set; the /v1 command API is unauthenticated. Configure API_TOKEN when exposing this service beyond localhost.")
     logger.debug("Debug log enabled")
 
+    # Disable core dumps process-wide before any browser is spawned, so
+    # Chromium children inherit the limit (issue #257).
+    utils.configure_core_dump_limit()
+
     # Get current OS for global variable
     utils.get_current_platform()
 

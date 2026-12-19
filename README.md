@@ -130,6 +130,7 @@ The `GET /health` endpoint returns the service status along with runtime metrics
 | XVFB_COLORDEPTH    | 24                     | Color depth (bits per pixel) of the Xvfb virtual display. Common values: 8, 16, 24, 32. Only used in headless mode on Linux.          |
 | CHROME_DISABLE_OPTIMIZATIONS | false        | If `true`, skips all built-in Chrome optimization flags (e.g. `--renderer-process-limit=1`, `--disable-breakpad`, `--in-process-gpu`, `--disable-background-networking`, etc.) to use stock Chrome behavior. |
 | CHROME_EXTRA_FLAGS | none                   | Comma-separated list of extra Chrome CLI flags to append. Example: `CHROME_EXTRA_FLAGS=--single-process,--disable-gpu` |
+| ENABLE_CORE_DUMPS  | false                  | Keep the inherited `RLIMIT_CORE` limit so the server and Chromium can write core dumps. Default `false` disables core dumps process-wide on POSIX at startup - Chromium crashes can otherwise write multi-GB core files and exhaust the container volume (upstream issue #825). Set to `true` only for debugging. |
 
 Environment variables are set differently depending on the operating system. Some examples:
 

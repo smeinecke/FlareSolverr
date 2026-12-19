@@ -15,11 +15,16 @@ services:
       - MAX_PARALLEL_REQUESTS=${MAX_PARALLEL_REQUESTS:-}
       - AGENT_CHECK_PORT=${AGENT_CHECK_PORT:-}
       - AGENT_CHECK_HOST=${AGENT_CHECK_HOST:-127.0.0.1}
+      - ENABLE_CORE_DUMPS=${ENABLE_CORE_DUMPS:-false}
       - TZ=Europe/London
     ports:
       - "${PORT_BIND:-127.0.0.1}:${PORT:-8191}:8191"
     volumes:
       - /var/lib/flaresolver:/config
+    # The server drops RLIMIT_CORE to 0 at startup and browser children inherit
+    # it; uncomment for a Docker-level guard as well.
+    # ulimits:
+    #   core: 0
     tmpfs:
       - /tmp:size=256M,mode=1777
     restart: unless-stopped
