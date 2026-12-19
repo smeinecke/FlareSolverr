@@ -451,7 +451,10 @@ class Chrome(selenium.webdriver.chrome.webdriver.WebDriver):
         if language:
             return language
         try:
-            default_locale = locale.getdefaultlocale()[0]
+            # getlocale() reflects the environment because Python runs
+            # setlocale(LC_CTYPE, "") at startup; getdefaultlocale() is
+            # removed in Python 3.15.
+            default_locale = locale.getlocale()[0]
             if default_locale:
                 language = default_locale.replace("_", "-")
         except Exception:
