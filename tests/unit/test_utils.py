@@ -1443,3 +1443,33 @@ def test_human_like_click_target_stays_inside_element(monkeypatch):
     pre_wiggle = positions[-2]
     assert rect["x"] <= pre_wiggle[0] <= rect["x"] + rect["width"] - 1
     assert rect["y"] <= pre_wiggle[1] <= rect["y"] + rect["height"] - 1
+
+
+def test_configure_headless_skips_xvfb_for_custom_chromium(monkeypatch):
+    """Custom Chromium headless launches with --headless=new and needs no display (issue #255)."""
+    calls = []
+    monkeypatch.setattr(utils.os, "name", "posix")
+    monkeypatch.setenv("HEADLESS", "true")
+    monkeypatch.setattr(utils, "_is_custom_chromium", lambda: True)
+    monkeypatch.setattr(utils, "start_xvfb_display", lambda: calls.append("xvfb"))
+    assert utils._configure_headless() is False
+    assert calls == []
+
+
+def test_configure_headless_starts_xvfb_for_uc_path(monkeypatch):
+    calls = []
+    monkeypatch.setattr(utils.os, "name", "posix")
+    monkeypatch.setenv("HEADLESS", "true")
+    monkeypatch.setattr(utils, "_is_custom_chromium", lambda: False)
+    monkeypatch.setattr(utils, "start_xvfb_display", lambda: calls.append("xvfb"))
+    assert utils._configure_headless() is False
+    assert calls == ["xvfb"]
+
+
+def test_configure_headless_headed_never_starts_xvfb(monkeypatch):
+    calls = []
+    monkeypatch.setattr(utils.os, "name", "posix")
+    monkeypatch.setenv("HEADLESS", "false")
+    monkeypatch.setattr(utils, "start_xvfb_display", lambda: calls.append("xvfb"))
+    assert utils._configure_headless() is False
+    assert calls == []

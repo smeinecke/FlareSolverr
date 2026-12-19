@@ -71,6 +71,34 @@ This is the recommended way for Windows users.
 - Download the [FlareSolverr executable](https://github.com/smeinecke/FlareSolverr/releases) from the release's page. It is available for Windows x64 and Linux x64.
 - Execute FlareSolverr binary. In the environment variables section you can find how to change the configuration.
 
+**Linux runtime dependencies**
+
+The tarball ships its own Python runtime and stealth Chromium, but the browser
+still needs system libraries that minimal installs lack. Debian 13 (trixie) or
+Ubuntu 24.04+ is recommended; older glibc releases may not satisfy the bundled
+runtime libraries. On a minimal Debian 13 / Ubuntu install:
+
+```bash
+apt-get update && apt-get install -y --no-install-recommends \
+    libglib2.0-0t64 libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 \
+    libatspi2.0-0t64 libdbus-1-3 libexpat1 libxcb1 libxkbcommon0 \
+    libasound2t64 libgbm1 libx11-6 libxext6 libxcomposite1 libxdamage1 \
+    libxfixes3 libxrandr2 ca-certificates fontconfig fonts-liberation2
+```
+
+(On older Debian/Ubuntu releases use the pre-t64 package names: `libglib2.0-0`,
+`libatk1.0-0`, `libatk-bridge2.0-0`, `libatspi2.0-0`, `libasound2`.)
+
+The default headless mode (`HEADLESS=true`) launches the bundled Chromium with
+`--headless=new` and needs no display server (releases up to v3.10.0 also
+started Xvfb unconditionally - install `xvfb xauth` there too). For
+`HEADLESS=false` the browser runs windowed: either provide a real X display or
+additionally install `xvfb xauth` and start FlareSolverr via
+`xvfb-run -a ./flaresolverr`.
+
+If you prefer not to track the library list, `apt-get install --no-install-recommends
+chromium` pulls in the same dependency set.
+
 ### From source code
 
 > **Warning**
