@@ -6,6 +6,7 @@ from selenium.common import WebDriverException
 from flaresolverr.backends.browser_context import BrowserContext
 from flaresolverr.services.base import ChallengeService
 from flaresolverr.services.brave import BraveService
+from flaresolverr.services.careerjet import CareerjetService
 from flaresolverr.services.cloudflare import CloudflareService
 from flaresolverr.services.ddos_guard import DDoSGuardManualCaptchaError, DDoSGuardService, _wait_for_title_change
 from flaresolverr.services.fcaptcha import FCaptchaService
@@ -1182,3 +1183,160 @@ class TestAltchaService:
         info = svc.get_debug_info(driver)
         assert info["payload"] is True
         assert info["service"] == "altcha"
+
+
+class TestCareerjetService:
+    @pytest.fixture
+    def svc(self):
+        return CareerjetService()
+
+    @staticmethod
+    def _state(
+        apiScript=True,
+        hiddenFrame=False,
+        callbackHook=True,
+        turnstilePresent=False,
+        turnstileSolved=False,
+        turnstileFailed=False,
+        rejected=False,
+    ):
+        return {
+            "apiScript": apiScript,
+            "hiddenFrame": hiddenFrame,
+            "callbackHook": callbackHook,
+            "turnstilePresent": turnstilePresent,
+            "turnstileSolved": turnstileSolved,
+            "turnstileFailed": turnstileFailed,
+            "rejected": rejected,
+        }
+
+    @staticmethod
+    def _probe_driver(probe_values):
+        """Driver mock whose execute_script returns queued probe states."""
+        driver = MagicMock()
+        driver.execute_script.side_effect = list(probe_values)
+        return driver
+
+    def test_name(self, svc):
+        assert svc.name == "careerjet"
+
+    def test_detect_by_api_script(self, svc):
+        driver = self._probe_driver([self._state()])
+        assert svc.detect(driver) is True
+
+    def test_detect_by_hidden_frame(self, svc):
+        driver = self._probe_driver([self._state(apiScript=False, callbackHook=False, hiddenFrame=True)])
+        assert svc.detect(driver) is True
+
+    def test_detect_by_callback_hook(self, svc):
+        driver = self._probe_driver([self._state(apiScript=False)])
+        assert svc.detect(driver) is True
+
+    def test_detect_no_challenge(self, svc):
+        driver = self._probe_driver([self._state(apiScript=False, callbackHook=False)])
+        assert svc.detect(driver) is False
+
+    def test_detect_probe_error_returns_false(self, svc):
+        driver = MagicMock()
+        driver.execute_script.side_effect = WebDriverException("aborted by navigation")
+        assert svc.detect(driver) is False
+
+    @patch("flaresolverr.services.careerjet.time.sleep")
+    def test_resolve_returns_when_markers_gone(self, mock_sleep, svc):
+        """The post-verification reload lands on a page without markers."""
+        driver = self._probe_driver([self._state(), self._state(apiScript=False, callbackHook=False)])
+        svc.resolve(driver)
+
+    @patch("flaresolverr.services.careerjet.click_turnstile", return_value=True)
+    @patch("flaresolverr.services.careerjet.time.sleep")
+    def test_resolve_clicks_unsolved_turnstile(self, mock_sleep, mock_click, svc, monkeypatch):
+        """The gated variant needs the Turnstile checkbox clicked before the
+        hidden captcha chain can start (after the auto-verify grace window)."""
+        monkeypatch.setenv("CHALLENGE_PROBE_GRACE", "0")
+        driver = self._probe_driver(
+            [
+                self._state(turnstilePresent=True),
+                self._state(apiScript=False, callbackHook=False),
+            ]
+        )
+        svc.resolve(driver)
+        mock_click.assert_called_once()
+
+    @patch("flaresolverr.services.careerjet.click_turnstile", return_value=True)
+    @patch("flaresolverr.services.careerjet.time.sleep")
+    def test_resolve_skips_click_during_grace(self, mock_sleep, mock_click, svc, monkeypatch):
+        """Turnstile auto-verification must get an undisturbed window first."""
+        monkeypatch.setenv("CHALLENGE_PROBE_GRACE", "9999")
+        driver = self._probe_driver(
+            [
+                self._state(turnstilePresent=True),
+                self._state(apiScript=False, callbackHook=False),
+            ]
+        )
+        svc.resolve(driver)
+        mock_click.assert_not_called()
+
+    @patch("flaresolverr.services.careerjet.click_turnstile", return_value=True)
+    @patch("flaresolverr.services.careerjet.time.sleep")
+    def test_resolve_does_not_click_solved_or_failed_turnstile(self, mock_sleep, mock_click, svc, monkeypatch):
+        monkeypatch.setenv("CHALLENGE_PROBE_GRACE", "0")
+        driver = self._probe_driver(
+            [
+                self._state(turnstilePresent=True, turnstileSolved=True),
+                self._state(turnstilePresent=True, turnstileFailed=True),
+                self._state(apiScript=False, callbackHook=False),
+            ]
+        )
+        svc.resolve(driver)
+        mock_click.assert_not_called()
+
+    @patch("flaresolverr.services.careerjet.time.sleep")
+    def test_resolve_survives_probe_error(self, mock_sleep, svc):
+        """execute_script failing mid-reload is treated as a transition."""
+        driver = MagicMock()
+        driver.execute_script.side_effect = [
+            WebDriverException("no such execution context"),
+            self._state(apiScript=False, callbackHook=False),
+        ]
+        svc.resolve(driver)
+
+    @patch("flaresolverr.services.careerjet.time.sleep")
+    def test_resolve_raises_on_persistent_rejection(self, mock_sleep, svc, monkeypatch):
+        """A populated #birp that outlives the retry window is a denied token,
+        not a slow solve - raise instead of returning the interstitial."""
+        monkeypatch.setattr("flaresolverr.services.careerjet.REJECTION_GRACE_SECONDS", -1)
+        driver = self._probe_driver(
+            [
+                self._state(rejected=True),
+                self._state(rejected=True),
+            ]
+        )
+        with pytest.raises(RuntimeError, match="rejected"):
+            svc.resolve(driver)
+
+    @patch("flaresolverr.services.careerjet.time.sleep")
+    def test_resolve_waits_out_transient_rejection(self, mock_sleep, svc):
+        """The 403 path can eval a captcha retry - a rejection that clears is
+        not terminal."""
+        driver = self._probe_driver(
+            [
+                self._state(rejected=True),
+                self._state(),
+                self._state(apiScript=False, callbackHook=False),
+            ]
+        )
+        svc.resolve(driver)
+
+    @patch("flaresolverr.services.careerjet.time.sleep")
+    def test_resolve_raises_on_timeout(self, mock_sleep, svc, monkeypatch):
+        monkeypatch.setattr("flaresolverr.services.careerjet.RESOLVE_TIMEOUT_SECONDS", 0)
+        driver = self._probe_driver([self._state()])
+        with pytest.raises(RuntimeError, match="not cleared"):
+            svc.resolve(driver)
+
+    def test_get_debug_info(self, svc):
+        driver = MagicMock()
+        driver.execute_script.return_value = self._state(hiddenFrame=True)
+        info = svc.get_debug_info(driver)
+        assert info["challengePresent"] is True
+        assert info["careerjetChallenge"]["hiddenFrame"] is True
