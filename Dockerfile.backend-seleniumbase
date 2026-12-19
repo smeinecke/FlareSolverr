@@ -21,6 +21,6 @@ RUN uv pip install --no-cache-dir 'seleniumbase>=4.30'
 
 # Fix ownership so flaresolverr user can write to seleniumbase package
 # directory (needed for UC mode driver patching).
-RUN chown -R flaresolverr:flaresolverr /app/.venv/lib/python3.13/site-packages/seleniumbase/
+RUN chown -R flaresolverr:flaresolverr /app/.venv/lib/python3.14/site-packages/seleniumbase/
 
 USER flaresolverr
