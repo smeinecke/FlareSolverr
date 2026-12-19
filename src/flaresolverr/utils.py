@@ -1324,6 +1324,113 @@ def _header_lookup(headers: dict[str, Any], name: str) -> Any:
     return None
 
 
+def _is_unwrap_candidate_media_type(media_type: str) -> bool:
+    """Media types Chrome may render through a built-in text/JSON/XML viewer.
+
+    HTML documents are never candidates: a real page can coincidentally
+    resemble the viewer shape and must be returned byte-identical.
+    """
+    mt = media_type.split(";")[0].strip().lower()
+    if not mt or mt in ("text/html", "application/xhtml+xml"):
+        return False
+    if mt.startswith("text/"):
+        return True
+    if mt in ("application/json", "application/javascript", "application/ecmascript"):
+        return True
+    if mt == "application/xml" or mt.endswith("+json"):
+        return True
+    # +xml suffixes (rss, atom, ...) except xhtml (already excluded) and svg,
+    # which Chrome renders as an image document, not a source viewer.
+    return mt.endswith("+xml") and mt != "image/svg+xml"
+
+
+# Read-only probe run in the live document. It reports document.contentType,
+# detects the two Chrome viewer wrappers and returns their payload in one
+# call, so the document cannot change between the structure check and the
+# content read. Returns kind 'pre' for the JSON/plain-text viewer and 'xml'
+# for the XML source viewer.
+_VIEWER_PROBE_SCRIPT = """
+const ct = (document.contentType || '').split(';')[0].trim().toLowerCase();
+const out = {contentType: ct, kind: null, text: null};
+const body = document.body;
+if (!body) return out;
+
+// XML viewer: the source XML lives as parsed nodes inside
+// div#webkit-xml-viewer-source-xml, tagged by style#xml-viewer-style.
+const xmlContainer = document.getElementById('webkit-xml-viewer-source-xml');
+if (xmlContainer && document.getElementById('xml-viewer-style')) {
+    let xml = '';
+    const ser = new XMLSerializer();
+    for (const node of xmlContainer.childNodes) {
+        xml += ser.serializeToString(node);
+    }
+    out.kind = 'xml';
+    out.text = xml;
+    return out;
+}
+
+// JSON/plain-text viewer: a single text-only <pre> directly in the body,
+// optionally followed by the empty json-formatter container, and no other
+// content (also no non-whitespace text nodes).
+const elementChildren = Array.from(body.children);
+const hasExtraText = Array.from(body.childNodes).some(
+    (n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim() !== ''
+);
+if (!hasExtraText && elementChildren.length >= 1 && elementChildren.length <= 2) {
+    const pre = elementChildren[0];
+    const rest = elementChildren.slice(1);
+    const onlyFormatter = rest.every(
+        (el) => el.classList.contains('json-formatter-container')
+            && el.childElementCount === 0
+            && el.textContent.trim() === ''
+    );
+    if (pre.tagName === 'PRE' && pre.childElementCount === 0 && onlyFormatter) {
+        out.kind = 'pre';
+        out.text = pre.textContent;
+    }
+}
+return out;
+"""
+
+
+def unwrap_response(driver, page_source: str | None, content_type: str | None = None) -> str | None:
+    """Return the real payload when Chrome wrapped a JSON/text/XML response in
+    one of its built-in viewer pages; otherwise return ``page_source``
+    unchanged (issue #253, upstream PR #1834 / issue #165).
+
+    ``content_type`` is the document's declared media type (optional, from the
+    response headers we captured); ``driver`` is only used for a read-only
+    DOM probe, never for an extra request. ``document.contentType`` is the
+    authoritative type signal: it covers the feed-to-text mapping (e.g. RSS
+    served as application/rss+xml shows up as text/plain in the plain-text
+    viewer) and vetoes unwrapping when the live document is HTML no matter
+    what the headers claimed. A ``None``/empty result stays untouched.
+    """
+    if not isinstance(page_source, str) or not page_source.lstrip().lower().startswith("<html"):
+        return page_source
+    # Cheap shape gate: both viewer wrappers always contain a <pre element or
+    # the webkit xml marker in their serialized source. Real HTML pages with a
+    # <pre> still pass through the contentType + structure checks below; pages
+    # without either marker skip the DOM probe entirely.
+    if "webkit-xml-viewer-source-xml" not in page_source and "<pre" not in page_source.lower():
+        return page_source
+    if content_type is not None and not _is_unwrap_candidate_media_type(content_type):
+        return page_source
+    try:
+        probe = driver.execute_script(_VIEWER_PROBE_SCRIPT)
+    except Exception:  # noqa: BLE001
+        return page_source
+    if not isinstance(probe, dict) or probe.get("kind") not in ("pre", "xml"):
+        return page_source
+    observed = (probe.get("contentType") or "").split(";")[0].strip().lower()
+    if not observed or not _is_unwrap_candidate_media_type(observed):
+        return page_source
+    text = probe.get("text")
+    if not isinstance(text, str):
+        return page_source
+    return text
+
+
 def _get_main_frame_id(driver: WebDriver | BrowserContext) -> str | None:
     """Return the top-level frame id via CDP, or None if unavailable."""
     try:
