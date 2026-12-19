@@ -737,6 +737,7 @@ class TestChromeOptionsConsolidation:
             "CHROME_EXTRA_FLAGS",
             "STEALTH_OMIT_FLAGS",
             "CHROME_DISABLE_OPTIMIZATIONS",
+            "CHROME_ENABLE_ZYGOTE",
             "MINIMAL_FINGERPRINT",
             "DISABLE_QUIC",
             "DISABLE_WEB_SECURITY",
@@ -797,6 +798,15 @@ class TestChromeOptionsConsolidation:
         options = self._options(monkeypatch)
         assert options.arguments.count("--foo=1") == 1
         assert "--bar" in options.arguments
+
+    def test_no_zygote_default(self, monkeypatch):
+        options = self._options(monkeypatch)
+        assert "--no-zygote" in options.arguments
+
+    def test_enable_zygote_drops_no_zygote_flag(self, monkeypatch):
+        monkeypatch.setenv("CHROME_ENABLE_ZYGOTE", "true")
+        options = self._options(monkeypatch)
+        assert "--no-zygote" not in options.arguments
 
     def test_input_timing_on_by_default(self, monkeypatch):
         monkeypatch.delenv("STEALTH_INPUT_TIMING", raising=False)

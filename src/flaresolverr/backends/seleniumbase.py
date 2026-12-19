@@ -21,7 +21,9 @@ class SeleniumBaseBackend:
 
         # chromium_arg accepts a list — a comma-joined string would corrupt
         # args containing commas (e.g. --stealth-navigator-languages=en-US,en).
-        chromium_args = ["--disable-dev-shm-usage", "--disable-setuid-sandbox", "--no-zygote"]
+        chromium_args = ["--disable-dev-shm-usage", "--disable-setuid-sandbox"]
+        if not utils.get_config_chrome_enable_zygote():
+            chromium_args.append("--no-zygote")
 
         kwargs: dict[str, Any] = {
             "uc": stealth_mode != utils.STEALTH_MODE_OFF,
