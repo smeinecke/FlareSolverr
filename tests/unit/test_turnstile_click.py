@@ -117,7 +117,7 @@ def test_click_turnstile_returns_false_without_cdp():
 def test_click_turnstile_clicks_stable_widget(monkeypatch):
     driver = MagicMock()
     rect = (10, 20, 310, 85)
-    monkeypatch.setattr(tc, "_visible_turnstile_rect", lambda d: (7, rect))
+    monkeypatch.setattr(tc, "_visible_turnstile_rect", lambda d, root=None: (7, rect))
     monkeypatch.setattr(tc, "_iframe_rect", lambda d, i: rect)
     fake_rng = MagicMock()
     fake_rng.uniform = lambda a, b: (a + b) / 2
@@ -303,7 +303,7 @@ def test_locate_turnstile_ignores_non_challenge_iframes(monkeypatch):
 
 def test_click_turnstile_uses_exact_probe_coords(monkeypatch):
     clicks = []
-    monkeypatch.setattr(tc, "locate_turnstile", lambda d: (123.0, 45.0))
+    monkeypatch.setattr(tc, "locate_turnstile", lambda d, root=None: (123.0, 45.0))
     monkeypatch.setattr(tc, "_human_click", lambda d, x, y: clicks.append((x, y)))
     driver = MagicMock()
     assert tc.click_turnstile(driver, ready_timeout=1) is True
@@ -311,7 +311,7 @@ def test_click_turnstile_uses_exact_probe_coords(monkeypatch):
 
 
 def test_click_turnstile_suppresses_blind_click_when_not_interactive(monkeypatch):
-    monkeypatch.setattr(tc, "locate_turnstile", lambda d: False)
+    monkeypatch.setattr(tc, "locate_turnstile", lambda d, root=None: False)
     monkeypatch.setattr(tc.time, "sleep", lambda s: None)
     driver = MagicMock()
     assert tc.click_turnstile(driver, ready_timeout=0.05) is True
@@ -320,10 +320,10 @@ def test_click_turnstile_suppresses_blind_click_when_not_interactive(monkeypatch
 
 
 def test_click_turnstile_geometry_fallback_when_probe_unavailable(monkeypatch):
-    monkeypatch.setattr(tc, "locate_turnstile", lambda d: None)
+    monkeypatch.setattr(tc, "locate_turnstile", lambda d, root=None: None)
     driver = MagicMock()
     rect = (10, 20, 310, 85)
-    monkeypatch.setattr(tc, "_visible_turnstile_rect", lambda d: (7, rect))
+    monkeypatch.setattr(tc, "_visible_turnstile_rect", lambda d, root=None: (7, rect))
     monkeypatch.setattr(tc, "_iframe_rect", lambda d, i: rect)
     fake_rng = MagicMock()
     fake_rng.uniform = lambda a, b: (a + b) / 2
@@ -335,3 +335,52 @@ def test_click_turnstile_geometry_fallback_when_probe_unavailable(monkeypatch):
     assert tc.click_turnstile(driver, ready_timeout=10) is True
     calls = [c[0][0] for c in driver.execute_cdp_cmd.call_args_list]
     assert "Input.dispatchMouseEvent" in calls
+
+
+def test_checkbox_scan_continues_after_broken_input(monkeypatch):
+    """A display:none/detached first checkbox must not hide a later clickable one."""
+    page_dom = {"nodeName": "#document", "children": [_challenge_iframe(5, "F1")]}
+    driver = _probe_driver(page_dom, iframe_border=[100, 50, 400, 50, 400, 115, 100, 115])
+    frame_dom = _frame_dom([_checkbox_node(60), _checkbox_node(61)])
+
+    def resolve(params):
+        if params.get("backendNodeId") == 60:
+            raise RuntimeError("Could not compute box model")
+        return {"object": {"objectId": "obj61"}}
+
+    ws = _FakeWS(
+        {
+            "DOM.getDocument": lambda p: {"root": frame_dom},
+            "DOM.resolveNode": resolve,
+            "Runtime.callFunctionOn": lambda p: {"result": {"value": {"checked": False, "disabled": False}}},
+            "DOM.getBoxModel": lambda p: {"model": {"content": [9, 20, 182, 20, 182, 44, 9, 44]}},
+        }
+    )
+    _patch_probe(monkeypatch, [{"id": "F1", "webSocketDebuggerUrl": "ws://x"}], ws)
+    assert tc.locate_turnstile(driver) == (195.5, 82.0)
+
+
+def test_click_turnstile_scans_document_once_per_iteration(monkeypatch):
+    """The exact probe and the geometry fallback share one pierced document scan."""
+    shared_root = {"nodeName": "#document", "children": []}
+    scans = []
+
+    def cdp(method, params):
+        if method == "DOM.getDocument":
+            scans.append(1)
+            return {"root": shared_root}
+        raise NotImplementedError(method)
+
+    driver = MagicMock()
+    driver.capabilities = {}  # no debuggerAddress: probe exits before any network use
+    driver.execute_cdp_cmd.side_effect = cdp
+    seen = []
+    monkeypatch.setattr(tc, "_visible_turnstile_rect", lambda d, root=None: seen.append(root) or (None, None))
+    monkeypatch.setattr(tc.time, "sleep", lambda s: None)
+    ticks = iter(range(100))
+    monkeypatch.setattr(tc.time, "time", lambda: next(ticks))
+    assert tc.click_turnstile(driver, ready_timeout=3) is False
+    assert len(scans) >= 2  # loop iterated more than once
+    # every geometry fallback received exactly the document scanned in that
+    # iteration - no second pierced scan per iteration
+    assert seen and all(root is shared_root for root in seen)

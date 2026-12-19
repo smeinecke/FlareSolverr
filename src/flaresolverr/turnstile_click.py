@@ -59,10 +59,15 @@ def _find_turnstile_iframes(node: dict, found: list) -> None:
             found.append(child["backendNodeId"])
 
 
-def _turnstile_iframes(driver: BrowserContext) -> list:
-    doc = driver.execute_cdp_cmd("DOM.getDocument", {"depth": -1, "pierce": True})
+def _document_root(driver: BrowserContext) -> dict:
+    return (driver.execute_cdp_cmd("DOM.getDocument", {"depth": -1, "pierce": True}) or {}).get("root") or {}
+
+
+def _turnstile_iframes(driver: BrowserContext, root: dict | None = None) -> list:
+    if root is None:
+        root = _document_root(driver)
     iframes = []
-    _find_turnstile_iframes(doc["root"], iframes)
+    _find_turnstile_iframes(root, iframes)
     return iframes
 
 
@@ -82,8 +87,8 @@ def _iframe_rect(driver: BrowserContext, backend_node_id: int) -> tuple | None:
     return rect
 
 
-def _visible_turnstile_rect(driver: BrowserContext) -> tuple:
-    for backend_node_id in _turnstile_iframes(driver):
+def _visible_turnstile_rect(driver: BrowserContext, root: dict | None = None) -> tuple:
+    for backend_node_id in _turnstile_iframes(driver, root):
         try:
             driver.execute_cdp_cmd("DOM.scrollIntoViewIfNeeded", {"backendNodeId": backend_node_id})
         except Exception as e:  # noqa: BLE001
@@ -159,27 +164,17 @@ def _frame_checkbox_position(driver: BrowserContext, ws, frame_node: dict) -> tu
         if node.get("nodeName", "").upper() != "INPUT" or _node_attrs(node).get("type", "").lower() != "checkbox":
             continue
         key = "backendNodeId" if node.get("backendNodeId") else "nodeId"
-        resolved = _frame_cdp(ws, call_id, "DOM.resolveNode", {key: node[key]})
-        call_id += 1
-        object_id = (resolved.get("object") or {}).get("objectId")
-        if not object_id:
+        try:
+            checked, disabled, call_id = _checkbox_state(ws, node[key], key, call_id)
+            if checked or disabled:
+                continue
+            box = _frame_cdp(ws, call_id, "DOM.getBoxModel", {key: node[key]})
+            call_id += 1
+        except Exception as e:  # noqa: BLE001
+            # one uninspectable checkbox (detached, display:none) must not
+            # abort the scan of the remaining inputs in this frame
+            logger.debug("Turnstile checkbox inspection failed: %s", e)
             continue
-        state = _frame_cdp(
-            ws,
-            call_id,
-            "Runtime.callFunctionOn",
-            {
-                "objectId": object_id,
-                "functionDeclaration": "function(){return {checked:!!this.checked,disabled:!!this.disabled}}",
-                "returnByValue": True,
-            },
-        )
-        call_id += 1
-        state = (state.get("result") or {}).get("value") or {}
-        if state.get("checked") or state.get("disabled"):
-            continue
-        box = _frame_cdp(ws, call_id, "DOM.getBoxModel", {key: node[key]})
-        call_id += 1
         content = (box.get("model") or {}).get("content")
         if not content:
             continue
@@ -194,7 +189,29 @@ def _frame_checkbox_position(driver: BrowserContext, ws, frame_node: dict) -> tu
     return False
 
 
-def locate_turnstile(driver: BrowserContext) -> tuple | bool | None:
+def _checkbox_state(ws, node_ref: int, key: str, call_id: int) -> tuple:
+    """Resolves one checkbox node and reads its checked/disabled state.
+
+    Returns (checked, disabled, next_call_id)."""
+    resolved = _frame_cdp(ws, call_id, "DOM.resolveNode", {key: node_ref})
+    object_id = (resolved.get("object") or {}).get("objectId")
+    if not object_id:
+        raise RuntimeError("DOM.resolveNode returned no object")
+    state = _frame_cdp(
+        ws,
+        call_id + 1,
+        "Runtime.callFunctionOn",
+        {
+            "objectId": object_id,
+            "functionDeclaration": "function(){return {checked:!!this.checked,disabled:!!this.disabled}}",
+            "returnByValue": True,
+        },
+    )
+    value = (state.get("result") or {}).get("value") or {}
+    return bool(value.get("checked")), bool(value.get("disabled")), call_id + 2
+
+
+def locate_turnstile(driver: BrowserContext, root: dict | None = None) -> tuple | bool | None:
     """Locates the Turnstile checkbox by attaching to the widget's frame target.
 
     Returns (x, y) viewport coordinates of a clickable checkbox, False when a
@@ -202,8 +219,8 @@ def locate_turnstile(driver: BrowserContext) -> tuple | bool | None:
     checkbox (verifying, solved or disabled), or None when the exact probe could
     not run (no debuggerAddress, no frame target, transport errors) and the
     caller should fall back to geometry-based targeting."""
-    doc = driver.execute_cdp_cmd("DOM.getDocument", {"depth": -1, "pierce": True})
-    root = doc.get("root") or {}
+    if root is None:
+        root = _document_root(driver)
     debugger_address = _debugger_address(driver)
     if not debugger_address:
         return None
@@ -306,7 +323,11 @@ def click_turnstile(driver: BrowserContext, ready_timeout: float = 10) -> bool:
     widget_seen = False
     try:
         while time.time() < deadline:
-            loc = locate_turnstile(driver)
+            # one heavy pierced document scan per iteration, shared by the
+            # exact probe and the geometry fallback - a second scan forces
+            # layout on the live challenge page and stalls auto-verification
+            root = _document_root(driver)
+            loc = locate_turnstile(driver, root)
             if isinstance(loc, tuple):
                 x, y = loc
                 _human_click(driver, x, y)
@@ -315,7 +336,7 @@ def click_turnstile(driver: BrowserContext, ready_timeout: float = 10) -> bool:
             if loc is False:
                 widget_seen = True
             else:
-                backend_node_id, rect = _visible_turnstile_rect(driver)
+                backend_node_id, rect = _visible_turnstile_rect(driver, root)
                 if rect and previous_rect and max(abs(a - b) for a, b in zip(rect, previous_rect)) < 1:
                     # the widget shows a spinner while it loads, give it time to show the checkbox
                     time.sleep(_rng.uniform(1.0, 2.0))
