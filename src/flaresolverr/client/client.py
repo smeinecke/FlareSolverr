@@ -286,7 +286,7 @@ class _RequestManager:
             proxy: Optional proxy configuration.
             wait_in_seconds: Optional wait after solving challenge before returning.
             disable_media: If True, block images/CSS/fonts to speed up loading.
-            tabs_till_verify: Number of Tab presses needed for turnstile captcha.
+            tabs_till_verify: Fallback Tab count for Turnstile; a locatable checkbox is clicked directly.
             actions: Optional list of browser actions to perform after page load.
             captcha_solver: Optional captcha solver name (default: "default").
             stealth: Optional per-request stealth mode override.

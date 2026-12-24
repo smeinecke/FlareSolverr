@@ -76,7 +76,7 @@ class V1RequestBase:
     selector: str | None = None  # Element selector for click/wait actions
     # Optional resource blocking flag (blocks images, CSS, and fonts)
     disableMedia: bool | None = None
-    # Optional when you've got a turnstile captcha that needs to be clicked after X number of Tab presses
+    # Optional fallback Tab count for Turnstile; the checkbox is clicked directly when it can be located
     tabs_till_verify: int | None = None
     # Optional "click" to solve an embedded turnstile captcha by clicking its checkbox with the mouse
     turnstile: str | None = None

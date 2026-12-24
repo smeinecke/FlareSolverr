@@ -466,7 +466,7 @@ By default the same-origin restriction is also enforced **through redirects**: t
 | proxy | Optional, default disabled. Eg: `"proxy": {"url": "http://127.0.0.1:8888"}`. When a `session` is provided and `proxy` is passed, the session's proxy is updated dynamically without restarting Chrome. Omitting `proxy` on a reused session keeps the previously set proxy sticky. Passing an explicit empty proxy (`{}` or `{"url": ""}`) clears the proxy on that session. |
 | waitInSeconds | Optional. Wait after solving the challenge before returning results. |
 | disableMedia | Optional, default false. Block images/CSS/fonts to speed up navigation. |
-| tabs_till_verify | Optional. Number of Tab presses needed for turnstile captcha. |
+| tabs_till_verify | Optional. Number of Tab presses used as the keyboard fallback for embedded Turnstile. When the checkbox can be located, it is clicked directly instead. |
 | actions | Optional. List of browser actions. See [Browser Actions](#browser-actions). |
 | captchaSolver | Optional. Overrides the solver for this request. |
 | stealth | Optional. Enables/disables stealth patches. |
