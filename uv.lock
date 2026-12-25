@@ -544,7 +544,7 @@ wheels = [
 
 [[package]]
 name = "flaresolverr"
-version = "3.10.0"
+version = "3.10.1"
 source = { editable = "." }
 dependencies = [
     { name = "bottle" },
@@ -613,7 +613,7 @@ requires-dist = [
     { name = "waitress", specifier = "==3.0.2" },
     { name = "websockets", specifier = "==17.4" },
     { name = "webtest", marker = "extra == 'test'", specifier = "==3.0.7" },
-    { name = "xvfbwrapper", marker = "sys_platform != 'win32'", specifier = "==0.2.38" },
+    { name = "xvfbwrapper", marker = "sys_platform != 'win32'", specifier = "==0.2.39" },
 ]
 provides-extras = ["build", "test", "playwright", "camoufox"]
 
@@ -2263,11 +2263,11 @@ wheels = [
 
 [[package]]
 name = "xvfbwrapper"
-version = "0.2.38"
+version = "0.2.39"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/3d/c8/7977b40fa6dd47bdbe608d4f1fc1848bfbda176e83cc607a8e6a47c336ad/xvfbwrapper-0.2.38.tar.gz", hash = "sha256:ef0cffe656cb48f63293fec07ea8ad3feb199283f16b33acc5f3195765c2db74", size = 13312, upload-time = "2026-11-12T00:10:58.266Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/74/f9/631f7d35ac83a4626eeca18bb0181a5dfdb42fe1deafae9e53c8f30a7410/xvfbwrapper-0.2.39.tar.gz", hash = "sha256:aecabf2231eeb91271e6a4b1dc9fd6c135cbac528f4150fb501a0df59a776a40", size = 13552, upload-time = "2026-12-16T21:23:54.876Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ea/70/7f2f3a67bcaff62efe695ba78841674c2d401a28417f0e41cd15389b415b/xvfbwrapper-0.2.38-py3-none-any.whl", hash = "sha256:d51d726ff8f534445878003e319dc19656ec8d7874294ef046e5e5d101161b37", size = 7436, upload-time = "2026-11-12T00:10:56.875Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/95/521b08f1d319355a6aedd3f30f585a1de307b56b8039b615c461d372425f/xvfbwrapper-0.2.39-py3-none-any.whl", hash = "sha256:d66ebf03a3387ad45a4adffc5bd60babb40809fe252de1ecde5532e8a7d708cb", size = 7406, upload-time = "2026-12-16T21:23:53.642Z" },
 ]
 
 [[package]]
