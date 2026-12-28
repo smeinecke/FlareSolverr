@@ -10,6 +10,7 @@ from selenium.common import TimeoutException
 from selenium.webdriver.common.keys import Keys
 
 from flaresolverr.backends.browser_context import ActionChainBuilder, BrowserContext, Element
+from flaresolverr.mouse_input import MouseClickPlan, play_mouse_click_with_mouse
 
 logger = logging.getLogger(__name__)
 
@@ -429,6 +430,13 @@ class PlaywrightBrowserContext(BrowserContext):
 
     def action_chain(self) -> ActionChainBuilder:
         return PlaywrightActionChainBuilder(self._page, self._executor)
+
+    def play_mouse_click(self, plan: MouseClickPlan) -> tuple[int, int]:
+        def _run():
+            with self._page_lock:
+                return play_mouse_click_with_mouse(self._page.mouse, plan)
+
+        return self._executor.submit(_run)
 
     def wait_for_presence(self, by: str, value: str, timeout: float) -> Element:
         def _wait():
