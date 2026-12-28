@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 
 from selenium.common import TimeoutException
@@ -12,6 +13,9 @@ from selenium.webdriver.support.expected_conditions import (
 from selenium.webdriver.support.wait import WebDriverWait
 
 from flaresolverr.backends.browser_context import ActionChainBuilder, BrowserContext, Element
+from flaresolverr.mouse_input import MouseClickPlan
+
+logger = logging.getLogger(__name__)
 
 
 class SeleniumElement(Element):
@@ -52,7 +56,7 @@ class SeleniumActionChainBuilder(ActionChainBuilder):
     """Wraps Selenium ActionChains."""
 
     def __init__(self, driver: WebDriver) -> None:
-        self._actions = ActionChains(driver)
+        self._actions = ActionChains(driver, duration=0)
 
     def _unwrap(self, element: Element | None):
         if element is None:
@@ -180,6 +184,43 @@ class SeleniumBrowserContext(BrowserContext):
 
     def action_chain(self) -> ActionChainBuilder:
         return SeleniumActionChainBuilder(self._driver)
+
+    @property
+    def _flaresolverr_mouse_pos(self):
+        return getattr(self._driver, "_flaresolverr_mouse_pos", None)
+
+    @_flaresolverr_mouse_pos.setter
+    def _flaresolverr_mouse_pos(self, value) -> None:
+        self._driver._flaresolverr_mouse_pos = value  # type: ignore[attr-defined]
+
+    def play_mouse_click(self, plan: MouseClickPlan) -> tuple[int, int]:
+        """Queue the complete click as one zero-duration W3C action submission."""
+        actions = SeleniumActionChainBuilder(self._driver)._actions
+        pointer = actions.w3c_actions.pointer_action
+        previous_t = plan.samples[0].t
+        pointer.move_to_location(plan.samples[0].x, plan.samples[0].y)
+        for sample in plan.samples[1:]:
+            pointer.pause(max(0.0, sample.t - previous_t))
+            pointer.move_to_location(sample.x, sample.y)
+            previous_t = sample.t
+        pointer.pause(plan.settle_delay)
+        pointer.pointer_down()
+        if plan.release_position != plan.press_position:
+            pointer.pause(plan.hold_before_adjust)
+            pointer.move_to_location(*plan.release_position)
+            pointer.pause(plan.hold_after_adjust)
+        else:
+            pointer.pause(plan.hold_seconds)
+        pointer.pointer_up()
+        try:
+            actions.perform()
+        except Exception:
+            try:
+                ActionChains(self._driver, duration=0).release().perform()
+            except Exception as cleanup_error:  # noqa: BLE001
+                logger.debug("mouse release cleanup failed after action error: %s", cleanup_error)
+            raise
+        return plan.release_position
 
     def wait_for_presence(self, by: str, value: str, timeout: float) -> Element:
         return SeleniumElement(WebDriverWait(self._driver, timeout).until(presence_of_element_located((by, value))))

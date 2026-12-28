@@ -527,7 +527,7 @@ All `selector` values must be **XPath** expressions.
 | Action type | Parameters | Description |
 | ----------- | ---------- | ----------- |
 | `fill` | `selector` (XPath), `value` (string) | Focuses the field with a human-like mouse movement, then types the value character-by-character with randomised delays. |
-| `click` | `selector` (XPath), `humanLike` (bool, default `false`) | Clicks the element. `humanLike=true` uses bezier-curve mouse movement. |
+| `click` | `selector` (XPath), `humanLike` (bool, default `false`) | Clicks the element. `humanLike=true` uses timed human-like mouse movement. |
 | `wait_for` | `selector` (XPath), `timeout` (ms, optional, default `15000`) | Blocks until the element is visible. |
 | `wait` | `seconds` (number) | Sleeps for the given number of seconds. |
 | `eval` | `script` (string), `returnResult` (bool, default `true`) | Executes JavaScript and captures the return value in `solution.evalResult`. Set `returnResult: false` to skip capturing. |

@@ -22,7 +22,8 @@ from datetime import UTC, datetime, timedelta
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
-from flaresolverr.backends.browser_context import BrowserContext
+from flaresolverr.backends.browser_context import BrowserContext, get_browser_context
+from flaresolverr.mouse_input import generate_mouse_click
 
 try:
     import tomllib
@@ -2327,41 +2328,6 @@ def _random_delay(min_sec: float, max_sec: float) -> float:
     return max(min_sec, min(max_sec, delay))
 
 
-def _generate_bezier_curve(
-    start: tuple[float, float], end: tuple[float, float], control_points: int = 1, num_steps: int | None = None
-) -> list[tuple[float, float]]:
-    """Generate points along a bezier curve for natural mouse movement."""
-    points = [start]
-
-    for i in range(control_points):
-        t = (i + 1) / (control_points + 1)
-        base_x = start[0] + (end[0] - start[0]) * t
-        base_y = start[1] + (end[1] - start[1]) * t
-        deviation = max(abs(end[0] - start[0]), abs(end[1] - start[1])) * random.uniform(0.1, 0.3)  # nosec B311
-        ctrl_x = base_x + deviation * random.gauss(0, 0.5)
-        ctrl_y = base_y + deviation * random.gauss(0, 0.5)
-        points.append((ctrl_x, ctrl_y))
-
-    points.append(end)
-
-    if num_steps is None:
-        num_steps = random.randint(15, 25)  # nosec B311
-    curve_points = []
-
-    for t in [i / num_steps for i in range(num_steps + 1)]:
-        temp_points = points.copy()
-        while len(temp_points) > 1:
-            new_points = []
-            for j in range(len(temp_points) - 1):
-                x = temp_points[j][0] + (temp_points[j + 1][0] - temp_points[j][0]) * t
-                y = temp_points[j][1] + (temp_points[j + 1][1] - temp_points[j][1]) * t
-                new_points.append((x, y))
-            temp_points = new_points
-        curve_points.append(temp_points[0])
-
-    return curve_points
-
-
 _ELEMENT_RECT_SCRIPT = "const r = arguments[0].getBoundingClientRect();return {x: r.x, y: r.y, width: r.width, height: r.height};"
 
 
@@ -2394,37 +2360,49 @@ def _scroll_element_into_view_stable(driver: BrowserContext, element, timeout: f
     return last_rect if last_rect is not None else driver.execute_script(_ELEMENT_RECT_SCRIPT, element)
 
 
-def _human_like_click(driver: BrowserContext, element) -> None:
-    """Perform a human-like mouse movement and click with bezier curves and randomness."""
-    # Scroll into view first - element.location is document-space, but
-    # ActionChains targets are viewport-space, so the geometry below must
-    # be measured after scrolling settles via getBoundingClientRect.
-    rect = _scroll_element_into_view_stable(driver, element)
-    size = {"width": rect["width"], "height": rect["height"]}
+def _valid_mouse_position(value, viewport_width: float, viewport_height: float) -> tuple[float, float] | None:
+    if not isinstance(value, (tuple, list)) or len(value) != 2:
+        return None
+    try:
+        x = float(value[0])
+        y = float(value[1])
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(x) or not math.isfinite(y) or not (0 <= x < viewport_width and 0 <= y < viewport_height):
+        return None
+    return x, y
+
+
+def _human_like_click(driver: WebDriver | BrowserContext, element) -> None:
+    """Perform a human-like timed mouse movement and click."""
+    context = get_browser_context(driver)
+    # Scroll into view first - element.location is document-space, but mouse
+    # input targets are viewport-space, so the geometry below must be measured
+    # after scrolling settles via getBoundingClientRect.
+    rect = _scroll_element_into_view_stable(context, element)
     element_center_x = rect["x"] + rect["width"] / 2
     element_center_y = rect["y"] + rect["height"] / 2
 
-    offset_x = random.gauss(0, size["width"] / 8)
-    offset_y = random.gauss(0, size["height"] / 8)
-    # The click target must stay inside the element rectangle: a gaussian
-    # offset can otherwise drift outside small edge elements, and ChromeDriver
-    # rejects chains whose targets leave the viewport for elements at the edge.
+    offset_x = random.gauss(0, rect["width"] / 8)
+    offset_y = random.gauss(0, rect["height"] / 8)
     target_x = min(max(element_center_x + offset_x, rect["x"]), rect["x"] + max(rect["width"] - 1.0, 0.0))
     target_y = min(max(element_center_y + offset_y, rect["y"]), rect["y"] + max(rect["height"] - 1.0, 0.0))
 
-    viewport_width = driver.execute_script("return window.innerWidth")
-    viewport_height = driver.execute_script("return window.innerHeight")
+    viewport_width = float(context.execute_script("return window.innerWidth"))
+    viewport_height = float(context.execute_script("return window.innerHeight"))
+    bounds = (0.0, 0.0, viewport_width, viewport_height)
+    target_rect = (rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"])
 
     # Pointer continuity: a real mouse stays where the last interaction left it
     # (across navigations too), so resume from the stashed position when it is
-    # inside the viewport. Only the very first interaction starts at an edge.
-    # Besides being more realistic, consecutive clicks (e.g. form fills) move
-    # short distances instead of crossing the whole viewport every time.
-    stashed = getattr(driver, "_flaresolverr_mouse_pos", None)
-    if stashed is not None and 0 <= stashed[0] <= viewport_width and 0 <= stashed[1] <= viewport_height:
-        start_x = stashed[0] + random.gauss(0, 1.5)  # nosec B311
-        start_y = stashed[1] + random.gauss(0, 1.5)  # nosec B311
+    # still valid. Only the very first interaction starts at an edge.
+    stashed = _valid_mouse_position(getattr(context, "_flaresolverr_mouse_pos", None), viewport_width, viewport_height)
+    if stashed is not None:
+        start_x = stashed[0] + random.gauss(0, 0.5)  # nosec B311
+        start_y = stashed[1] + random.gauss(0, 0.5)  # nosec B311
     else:
+        if getattr(context, "_flaresolverr_mouse_pos", None) is not None:
+            context._flaresolverr_mouse_pos = None  # pyright: ignore[reportAttributeAccessIssue]
         start_edge = random.choice(["top", "bottom", "left", "right"])  # nosec B311
         if start_edge == "top":
             start_x = random.uniform(0, viewport_width)  # nosec B311
@@ -2439,130 +2417,14 @@ def _human_like_click(driver: BrowserContext, element) -> None:
             start_x = random.uniform(viewport_width - 100, viewport_width)  # nosec B311
             start_y = random.uniform(0, viewport_height)  # nosec B311
 
-    # Step count scales with distance: a 100px hop between form fields does not
-    # produce the 15-25 segments of a cross-viewport move on a real mouse.
-    distance = math.hypot(target_x - start_x, target_y - start_y)
-    num_steps = max(6, min(25, int(distance / 40) + random.randint(-2, 2)))  # nosec B311
-    points = _generate_bezier_curve(
-        (start_x, start_y),
-        (target_x, target_y),
-        control_points=random.randint(1, 2),  # nosec B311
-        num_steps=num_steps,
-    )
+    plan = generate_mouse_click((start_x, start_y), target_rect, (target_x, target_y), bounds, rng=random)
+    try:
+        release_position = context.play_mouse_click(plan)
+    except Exception:
+        try:
+            context._flaresolverr_mouse_pos = None  # pyright: ignore[reportAttributeAccessIssue]
+        except Exception as cleanup_error:  # noqa: BLE001
+            logger.debug("mouse position cleanup failed after click error: %s", cleanup_error)
+        raise
 
-    # Human hand micro-tremor: real pointer paths deviate ~1px from their local
-    # moving average. A mathematically clean bezier reports tremor ~0.05-0.15,
-    # which behavior-scored captchas read as synthetic injection.
-    points = [
-        (x + random.gauss(0, 1.2), y + random.gauss(0, 1.2))
-        for x, y in points  # nosec B311
-    ]
-
-    # Overshoot and correct: humans routinely pass small targets before settling
-    # back onto them. The exit-and-reenter of the target rect is counted as a
-    # correction, a strong independent human marker.
-    approach_dx = target_x - start_x
-    approach_dy = target_y - start_y
-    approach_len = math.hypot(approach_dx, approach_dy) or 1.0
-    overshoot_dist = min(20.0, math.hypot(size["width"], size["height"]) / 2 + random.uniform(3, 9))  # nosec B311
-    overshoot_x = target_x + approach_dx / approach_len * overshoot_dist + random.gauss(0, 1)  # nosec B311
-    overshoot_y = target_y + approach_dy / approach_len * overshoot_dist + random.gauss(0, 1)  # nosec B311
-    points.append((overshoot_x, overshoot_y))
-    points.append((overshoot_x + (target_x - overshoot_x) * 0.5, overshoot_y + (target_y - overshoot_y) * 0.5))
-
-    # Hover: a few micro-adjustments inside the target before the press.
-    for _ in range(random.randint(1, 3)):  # nosec B311
-        points.append(
-            (
-                target_x + random.uniform(-size["width"] / 4, size["width"] / 4),  # nosec B311
-                target_y + random.uniform(-size["height"] / 4, size["height"] / 4),  # nosec B311
-            )
-        )
-    points.append((target_x, target_y))
-
-    actions = driver.action_chain()
-    first_x, first_y = points[0]
-    anchor_dx = round(first_x - element_center_x)
-    anchor_dy = round(first_y - element_center_y)
-    # Clamp offsets so the initial position stays within viewport bounds. The
-    # bounds are asymmetric: the anchor may move further toward the far edge
-    # than the near one. If the element center itself is outside the viewport
-    # (unreachable after scroll-settle) the interval is empty and the anchor is
-    # left unclamped rather than clamped into an inverted range.
-    lo_dx = -element_center_x
-    hi_dx = viewport_width - 1.0 - element_center_x
-    if lo_dx <= hi_dx:
-        anchor_dx = max(int(lo_dx), min(int(hi_dx), anchor_dx))
-    lo_dy = -element_center_y
-    hi_dy = viewport_height - 1.0 - element_center_y
-    if lo_dy <= hi_dy:
-        anchor_dy = max(int(lo_dy), min(int(hi_dy), anchor_dy))
-    actions.move_to_element_with_offset(element, anchor_dx, anchor_dy)
-    actions.pause(_random_delay(0.02, 0.06))
-
-    actual_x = round(element_center_x) + anchor_dx
-    actual_y = round(element_center_y) + anchor_dy
-    prev_x = float(actual_x)
-    prev_y = float(actual_y)
-    acc_x = 0.0
-    acc_y = 0.0
-
-    # Every absolute point is clamped into the viewport before conversion to
-    # relative movement, and each step derives from the previously clamped
-    # point - tremor, overshoot and hover micro-adjustments can all leave the
-    # viewport for elements near an edge, and a single out-of-bounds move makes
-    # ChromeDriver reject the whole chain. Clamping slides the trajectory along
-    # the viewport edge instead, preserving the human-like shape inside.
-    max_x = max(viewport_width - 1.0, 0.0)
-    max_y = max(viewport_height - 1.0, 0.0)
-    for i, (x, y) in enumerate(points[1:], start=1):
-        cx = min(max(x, 0.0), max_x)
-        cy = min(max(y, 0.0), max_y)
-        desired_dx = (cx - prev_x) + acc_x
-        desired_dy = (cy - prev_y) + acc_y
-        int_dx = round(desired_dx)
-        int_dy = round(desired_dy)
-        acc_x = desired_dx - int_dx
-        acc_y = desired_dy - int_dy
-        actions.move_by_offset(int_dx, int_dy)
-        actual_x += int_dx
-        actual_y += int_dy
-        prev_x, prev_y = cx, cy
-
-        # Humans decelerate into the target: pauses grow along the approach.
-        progress = i / len(points)
-        delay = 0.012 + 0.045 * (progress**2)
-        actions.pause(delay)
-
-    # The correction converges to the viewport-clamped target the path ended
-    # at - the element rect itself can extend past the viewport edge for
-    # oversized elements, so the raw target is not authoritative here.
-    target_int_x = round(min(max(target_x, 0.0), max_x))
-    target_int_y = round(min(max(target_y, 0.0), max_y))
-    if actual_x != target_int_x or actual_y != target_int_y:
-        fix_dx = target_int_x - actual_x
-        fix_dy = target_int_y - actual_y
-        actions.move_by_offset(fix_dx, fix_dy)
-        actual_x = target_int_x
-        actual_y = target_int_y
-
-    actions.pause(_random_delay(0.15, 0.45))
-    actions.click_and_hold()
-    # The press wiggle must stay inside the viewport too - the clamped target
-    # can sit at the viewport edge where even a +-1px wiggle is out of bounds.
-    wig_dx = int(random.gauss(0, 1))  # nosec B311
-    wig_dy = int(random.gauss(0, 1))  # nosec B311
-    wig_dx = int(min(max(actual_x + wig_dx, 0), max_x)) - actual_x
-    wig_dy = int(min(max(actual_y + wig_dy, 0), max_y)) - actual_y
-    actions.move_by_offset(wig_dx, wig_dy)
-    actual_x += wig_dx
-    actual_y += wig_dy
-    actions.pause(_random_delay(0.03, 0.08))
-    actions.release()
-
-    actions.perform()
-
-    # Stash the landing position so the next click resumes from here (see the
-    # pointer-continuity note above). The press wiggle shifts the pointer by up
-    # to a few px; that drift is part of the recorded position.
-    driver._flaresolverr_mouse_pos = (actual_x, actual_y)  # pyright: ignore[reportAttributeAccessIssue]
+    context._flaresolverr_mouse_pos = release_position  # pyright: ignore[reportAttributeAccessIssue]

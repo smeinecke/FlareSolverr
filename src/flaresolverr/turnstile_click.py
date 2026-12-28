@@ -18,12 +18,14 @@ import json
 import logging
 import random
 import time
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import requests
 from websockets.sync.client import connect
 
 from flaresolverr.backends.browser_context import BrowserContext
+from flaresolverr.mouse_input import generate_mouse_click, play_mouse_click_with_cdp
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +37,13 @@ TURNSTILE_FRAME_PATH = "/cdn-cgi/challenge-platform/"
 # Human-simulation jitter uses the OS CSPRNG - the stdlib Mersenne Twister is
 # flagged by bandit (B311) and SystemRandom is the documented alternative.
 _rng = random.SystemRandom()
+
+
+@dataclass(frozen=True)
+class _TurnstileCheckboxLocation:
+    x: float
+    y: float
+    rect: tuple[float, float, float, float]
 
 
 def _node_attrs(node: dict) -> dict:
@@ -110,22 +119,93 @@ def _checkbox_position(rect: tuple) -> tuple:
     return x + _rng.uniform(-3, 3), y + _rng.uniform(-3, 3)
 
 
-def _mouse_event(driver: BrowserContext, event_type: str, x: float, y: float) -> None:
-    driver.execute_cdp_cmd("Input.dispatchMouseEvent", {"type": event_type, "x": x, "y": y, "button": "left", "clickCount": 1})
+def _viewport_point(value, bounds: tuple) -> tuple[float, float] | None:
+    try:
+        x, y = value
+        point = float(x), float(y)
+    except (TypeError, ValueError):
+        return None
+    if not (bounds[0] <= point[0] < bounds[2] and bounds[1] <= point[1] < bounds[3]):
+        return None
+    return point
 
 
-def _human_click(driver: BrowserContext, x: float, y: float) -> None:
-    # approach the checkbox along a short path, like a real cursor
-    start_x, start_y = x - _rng.uniform(60, 120), y + _rng.uniform(-30, 30)
-    steps = _rng.randint(6, 10)
-    for i in range(1, steps + 1):
-        t = i / steps
-        _mouse_event(driver, "mouseMoved", start_x + (x - start_x) * t + _rng.uniform(-1.5, 1.5), start_y + (y - start_y) * t + _rng.uniform(-1.5, 1.5))
-        time.sleep(_rng.uniform(0.01, 0.04))
-    time.sleep(_rng.uniform(0.08, 0.2))
-    _mouse_event(driver, "mousePressed", x, y)
-    time.sleep(_rng.uniform(0.05, 0.12))
-    _mouse_event(driver, "mouseReleased", x, y)
+def _viewport_bounds(driver: BrowserContext, fallback_rect: tuple) -> tuple:
+    try:
+        metrics = driver.execute_cdp_cmd("Page.getLayoutMetrics", {})
+        if isinstance(metrics, dict):
+            viewport = metrics.get("cssVisualViewport") or metrics.get("visualViewport") or {}
+            width, height = viewport.get("clientWidth"), viewport.get("clientHeight")
+            if isinstance(width, (int, float)) and isinstance(height, (int, float)) and width > 0 and height > 0:
+                return 0.0, 0.0, float(width), float(height)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("viewport metrics probe failed: %s", e)
+    try:
+        size = driver.execute_script("return [window.innerWidth, window.innerHeight];")
+        if isinstance(size, (list, tuple)) and len(size) >= 2 and all(isinstance(v, (int, float)) and v > 0 for v in size[:2]):
+            return 0.0, 0.0, float(size[0]), float(size[1])
+    except Exception as e:  # noqa: BLE001
+        logger.debug("viewport script probe failed: %s", e)
+    return 0.0, 0.0, max(float(fallback_rect[2]), 1.0), max(float(fallback_rect[3]), 1.0)
+
+
+def _iframe_entry_start(iframe_rect: tuple, bounds: tuple) -> tuple:
+    """Pick a start point just outside the iframe side with the most room."""
+    x0, y0, x1, y1 = iframe_rect
+    rooms = (
+        (x0 - bounds[0], "left"),
+        (bounds[2] - x1, "right"),
+        (y0 - bounds[1], "top"),
+        (bounds[3] - y1, "bottom"),
+    )
+    room, side = max(rooms, key=lambda item: item[0])
+    if room <= 1:
+        return bounds[0] + 1.0, bounds[1] + 1.0
+    offset = max(1.0, min(room * 0.9, _rng.uniform(24.0, 120.0)))
+    width, height = x1 - x0, y1 - y0
+    if side == "left":
+        return x0 - offset, _rng.uniform(y0 + height * 0.15, y1 - height * 0.15)
+    if side == "right":
+        return x1 + offset, _rng.uniform(y0 + height * 0.15, y1 - height * 0.15)
+    if side == "top":
+        return _rng.uniform(x0 + width * 0.15, x1 - width * 0.15), y0 - offset
+    return _rng.uniform(x0 + width * 0.15, x1 - width * 0.15), y1 + offset
+
+
+def _human_click(driver: BrowserContext, x: float, y: float, iframe_rect: tuple, target_rect: tuple | None = None) -> None:
+    bounds = _viewport_bounds(driver, iframe_rect)
+    start = _viewport_point(getattr(driver, "_flaresolverr_mouse_pos", None), bounds)
+    if start is None:
+        start = _iframe_entry_start(iframe_rect, bounds)
+    if target_rect is None:
+        target_rect = _target_rect(x, y)
+    plan = generate_mouse_click(start, target_rect, (x, y), bounds, rng=_rng)
+    try:
+        release = play_mouse_click_with_cdp(driver, plan)
+    except Exception:
+        driver._flaresolverr_mouse_pos = None  # pyright: ignore[reportAttributeAccessIssue]
+        raise
+    driver._flaresolverr_mouse_pos = release  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def _challenge_iframe_rect(driver: BrowserContext, root: dict, target: tuple | None = None) -> tuple | None:
+    """Return the visible challenge iframe rect from an already-scanned DOM root."""
+    first = None
+    for node in _iter_dom_nodes(root):
+        if not _is_challenge_iframe(node) or not node.get("backendNodeId"):
+            continue
+        rect = _iframe_rect(driver, node["backendNodeId"])
+        if not rect:
+            continue
+        if first is None:
+            first = rect
+        if target and rect[0] <= target[0] <= rect[2] and rect[1] <= target[1] <= rect[3]:
+            return rect
+    return first
+
+
+def _target_rect(x: float, y: float) -> tuple:
+    return x - 15.0, y - 15.0, x + 15.0, y + 15.0
 
 
 def _debugger_address(driver: BrowserContext) -> str | None:
@@ -153,10 +233,10 @@ def _is_challenge_iframe(node: dict) -> bool:
     return parsed.hostname == TURNSTILE_IFRAME_SRC and TURNSTILE_FRAME_PATH in parsed.path
 
 
-def _frame_checkbox_position(driver: BrowserContext, ws, frame_node: dict) -> tuple | bool:
+def _frame_checkbox_position(driver: BrowserContext, ws, frame_node: dict) -> _TurnstileCheckboxLocation | bool:
     """Scans one frame target for a clickable checkbox.
 
-    Returns (x, y) viewport coordinates for a clickable checkbox, or False when
+    Returns viewport coordinates and rect for a clickable checkbox, or False when
     the frame DOM was loaded but no clickable checkbox exists right now."""
     frame_doc = _frame_cdp(ws, 1, "DOM.getDocument", {"depth": -1, "pierce": True}).get("root") or {}
     call_id = 2
@@ -183,9 +263,12 @@ def _frame_checkbox_position(driver: BrowserContext, ws, frame_node: dict) -> tu
         if not border:
             continue
         xs, ys = content[0::2], content[1::2]
-        x = min(border[0::2]) + (min(xs) + max(xs)) / 2.0
-        y = min(border[1::2]) + (min(ys) + max(ys)) / 2.0
-        return (x, y)
+        origin_x = min(border[0::2])
+        origin_y = min(border[1::2])
+        rect = (origin_x + min(xs), origin_y + min(ys), origin_x + max(xs), origin_y + max(ys))
+        x = (rect[0] + rect[2]) / 2.0
+        y = (rect[1] + rect[3]) / 2.0
+        return _TurnstileCheckboxLocation(x, y, rect)
     return False
 
 
@@ -211,14 +294,8 @@ def _checkbox_state(ws, node_ref: int, key: str, call_id: int) -> tuple:
     return bool(value.get("checked")), bool(value.get("disabled")), call_id + 2
 
 
-def locate_turnstile(driver: BrowserContext, root: dict | None = None) -> tuple | bool | None:
-    """Locates the Turnstile checkbox by attaching to the widget's frame target.
-
-    Returns (x, y) viewport coordinates of a clickable checkbox, False when a
-    challenge widget is present but authoritative scans found no clickable
-    checkbox (verifying, solved or disabled), or None when the exact probe could
-    not run (no debuggerAddress, no frame target, transport errors) and the
-    caller should fall back to geometry-based targeting."""
+def _locate_turnstile_details(driver: BrowserContext, root: dict | None = None) -> _TurnstileCheckboxLocation | bool | None:
+    """Locates the Turnstile checkbox and returns its viewport rect when clickable."""
     if root is None:
         root = _document_root(driver)
     debugger_address = _debugger_address(driver)
@@ -255,6 +332,20 @@ def locate_turnstile(driver: BrowserContext, root: dict | None = None) -> tuple 
     # authoritative answer only when at least one frame DOM was scanned;
     # otherwise the probe is inconclusive and the geometry fallback applies
     return False if saw_widget and scanned else None
+
+
+def locate_turnstile(driver: BrowserContext, root: dict | None = None) -> tuple | bool | None:
+    """Locates the Turnstile checkbox by attaching to the widget's frame target.
+
+    Returns (x, y) viewport coordinates of a clickable checkbox, False when a
+    challenge widget is present but authoritative scans found no clickable
+    checkbox (verifying, solved or disabled), or None when the exact probe could
+    not run (no debuggerAddress, no frame target, transport errors) and the
+    caller should fall back to geometry-based targeting."""
+    result = _locate_turnstile_details(driver, root)
+    if isinstance(result, _TurnstileCheckboxLocation):
+        return result.x, result.y
+    return result
 
 
 def get_turnstile_response(driver: BrowserContext) -> str | None:
@@ -327,10 +418,12 @@ def click_turnstile(driver: BrowserContext, ready_timeout: float = 10) -> bool:
             # exact probe and the geometry fallback - a second scan forces
             # layout on the live challenge page and stalls auto-verification
             root = _document_root(driver)
-            loc = locate_turnstile(driver, root)
-            if isinstance(loc, tuple):
-                x, y = loc
-                _human_click(driver, x, y)
+            loc = _locate_turnstile_details(driver, root)
+            if isinstance(loc, _TurnstileCheckboxLocation):
+                x, y = loc.x, loc.y
+                target_rect = loc.rect
+                iframe_rect = _challenge_iframe_rect(driver, root, (x, y)) or target_rect
+                _human_click(driver, x, y, iframe_rect, target_rect)
                 logger.debug(f"Turnstile checkbox clicked (exact) at ({x:.0f}, {y:.0f})")
                 return True
             if loc is False:
@@ -342,7 +435,7 @@ def click_turnstile(driver: BrowserContext, ready_timeout: float = 10) -> bool:
                     time.sleep(_rng.uniform(1.0, 2.0))
                     rect = _iframe_rect(driver, backend_node_id) or rect
                     x, y = _checkbox_position(rect)
-                    _human_click(driver, x, y)
+                    _human_click(driver, x, y, rect, _target_rect(x, y))
                     logger.debug(f"Turnstile checkbox clicked at ({x:.0f}, {y:.0f})")
                     return True
                 previous_rect = rect
