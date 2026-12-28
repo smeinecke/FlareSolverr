@@ -594,7 +594,7 @@ def _limit_cpu_affinity(cores: int = 16) -> None:
         pass
 
 
-def _input_stack_switches() -> list[str]:
+def _input_stack_switches(mouse_poll_hz: int | None = None) -> list[str]:
     """Input-stack switch selection (Patches 15/16/22).
 
     Extracted from the launch-args builder both for readability and to keep
@@ -613,17 +613,17 @@ def _input_stack_switches() -> list[str]:
     CDP's exact-zero pressure and empty key codes are shapes real hardware
     never produces. STEALTH_INPUT_FIDELITY=0 ablates.
 
-    Patch 22 is opt-in experimental (issue #195 Layer 3): fabricated
-    coalesced-event batches are injected into pages and therefore the
+    Patch 22 is opt-in experimental (issue #280): virtualized coalesced and
+    predicted event batches are injected into pages and therefore the
     riskiest input surface - a construction bug breaks application behavior
     in ways readback noise never could. Stock CDP input yields
     getCoalescedEvents().length == 1 on every move while real hardware at
-    125-1000Hz polling always coalesces several per frame, so the singleton
-    batch is a hard automation signal; the reference binary fabricates
-    batches natively. STEALTH_INPUT_COALESCING=1 enables; unset/off leaves
-    the stock singleton shape. Requires the master profile seed (batch
-    derivation is seed-keyed); without one the renderer keeps fabrication
-    off on its own.
+    125-1000Hz polling usually coalesces several samples per frame, so the
+    singleton batch is a hard automation signal. STEALTH_INPUT_COALESCING=1
+    enables; unset/off leaves the stock singleton shape. Requires the master
+    profile seed; without one the renderer keeps virtualization off on its
+    own. The selected profile's polling rate is carried separately by
+    --stealth-mouse-poll-rate when a coherent profile is available.
     """
     switches = []
     timing_env = os.environ.get("STEALTH_INPUT_TIMING", "").strip().lower()
@@ -635,6 +635,8 @@ def _input_stack_switches() -> list[str]:
     coalescing_env = os.environ.get("STEALTH_INPUT_COALESCING", "").strip().lower()
     if coalescing_env in ("1", "true", "on") and _custom_chromium_has_patch("input-coalescing"):
         switches.append("--stealth-input-coalescing")
+        if mouse_poll_hz in (125, 250, 500, 1000):
+            switches.append(f"--stealth-mouse-poll-rate={mouse_poll_hz}")
     return switches
 
 
@@ -695,7 +697,7 @@ def _custom_chromium_launch_args(
         ]
         if native_ua_active:
             stealth_switches.append("--stealth-native-ua")
-        stealth_switches.extend(_input_stack_switches())
+        stealth_switches.extend(_input_stack_switches(profile.mouse_poll_hz if profile else None))
         # Patch 17 is opt-in experimental like the input patches. The value
         # is parameterized: a positive integer is passed through as MiB,
         # "1"/"true" passes the bare switch so the binary applies its

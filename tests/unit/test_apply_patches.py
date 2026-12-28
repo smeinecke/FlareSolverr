@@ -124,6 +124,8 @@ def test_patch_id_registered():
 
 RPH_REL = "content/browser/renderer_host/render_process_host_impl.cc"
 PEF_REL = "third_party/blink/renderer/core/events/pointer_event_factory.cc"
+PEFH_REL = "third_party/blink/renderer/core/events/pointer_event_factory.h"
+CORE_BUILD_REL = "third_party/blink/renderer/core/BUILD.gn"
 
 # Post-patch-9 forwarding list state (what patch 16 expects to extend).
 RPH_SNIPPET = (
@@ -167,20 +169,71 @@ INPUT_FIDELITY_SNIPPET = textwrap.dedent(
 PEF_SNIPPET = textwrap.dedent(
     """\
     #include "third_party/blink/renderer/core/events/pointer_event_factory.h"
+
     #include "base/notreached.h"
 
     namespace blink {
+
+    PointerEventFactory::PointerEventFactory() {
+      Clear();
+    }
+
+    void PointerEventFactory::Clear() {
+      pointer_id_to_attributes_.clear();
+      recently_removed_pointers_.clear();
+    }
+
     void Create() {
       UIEventWithKeyState::SetFromWebInputEventModifiers(
           pointer_event_init,
           static_cast<WebInputEvent::Modifiers>(web_pointer_event.GetModifiers()));
+      SetEventSpecificFields(pointer_event_init, type);
+
+      HeapVector<Member<PointerEvent>> coalesced_pointer_events,
+          predicted_pointer_events;
       if (type == event_type_names::kPointermove ||
           type == event_type_names::kPointerrawupdate) {
         coalesced_pointer_events = CreateEventSequence(
             web_pointer_event, pointer_event_init, coalesced_events, view);
       }
+      if (type == event_type_names::kPointermove) {
+        predicted_pointer_events = CreateEventSequence(
+            web_pointer_event, pointer_event_init, predicted_events, view);
+      }
+      return PointerEvent::Create(
+          type, pointer_event_init, web_pointer_event.TimeStamp(),
+          coalesced_pointer_events, predicted_pointer_events, view);
     }
     }
+    """
+)
+
+PEFH_SNIPPET = textwrap.dedent(
+    """\
+    #include <array>
+    #include <optional>
+
+    namespace blink {
+
+    // Helper class for tracking the pointer ids
+    class PointerEventFactory {
+     public:
+      PointerEventFactory();
+
+     private:
+      IncomingIdToPointerIdMap pointer_incoming_id_mapping_;
+    };
+    }
+    """
+)
+
+CORE_BUILD_SNIPPET = textwrap.dedent(
+    """\
+      deps = [
+          "//ui/base/cursor/mojom:cursor_type_blink",
+          "//ui/base/dragdrop/mojom:mojom_blink",
+          "//ui/gfx:gfx_skia",
+      ]
     """
 )
 
@@ -191,6 +244,8 @@ def fidelity_tree(tmp_path, monkeypatch):
         (INPUT_HANDLER_REL, INPUT_FIDELITY_SNIPPET),
         (RPH_REL, RPH_SNIPPET),
         (PEF_REL, PEF_SNIPPET),
+        (PEFH_REL, PEFH_SNIPPET),
+        (CORE_BUILD_REL, CORE_BUILD_SNIPPET),
     ):
         target = tmp_path / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1287,7 +1342,7 @@ def test_list_generated_files_excludes_tracked(fpn_tree):
 
 
 # ---------------------------------------------------------------------------
-# Patch 22 (input coalescing, issue #195 Layer 3) tests
+# Patch 22 (stateful input coalescing, issue #280) tests
 # ---------------------------------------------------------------------------
 
 
@@ -1305,13 +1360,19 @@ def test_input_coalescing_applies_cleanly(fidelity_tree):
     assert not applier.errors
 
 
-def test_input_coalescing_forwards_switch(fidelity_tree):
+def test_input_coalescing_forwards_switches(fidelity_tree):
     _run_coalescing()
     out = (fidelity_tree / RPH_REL).read_text()
     assert '"stealth-input-coalescing",' in out
+    assert '"stealth-mouse-poll-rate",' in out
     # inserted between no-media-devices and input-fidelity: the adjacency no
     # downstream forwarding needle spans
-    assert out.index('"stealth-no-media-devices",') < out.index('"stealth-input-coalescing",') < out.index('"stealth-input-fidelity",')
+    assert (
+        out.index('"stealth-no-media-devices",')
+        < out.index('"stealth-input-coalescing",')
+        < out.index('"stealth-mouse-poll-rate",')
+        < out.index('"stealth-input-fidelity",')
+    )
 
 
 def test_input_coalescing_generates_header(fidelity_tree):
@@ -1321,20 +1382,44 @@ def test_input_coalescing_generates_header(fidelity_tree):
     content = header.read_text()
     assert "SuperFastHash" in content
     assert "stealth-input-coalescing" in content
+    assert "stealth-mouse-poll-rate" in content
+    assert "ui::KalmanPredictor" in content
+    assert "Virtualize(" in content
 
 
-def test_input_coalescing_fabrication_injection(fidelity_tree):
+def test_input_coalescing_virtualization_injection(fidelity_tree):
     _run_coalescing()
     out = (fidelity_tree / PEF_REL).read_text()
-    assert "stealth_coalescing::Fabricate(" in out
-    assert "stealth_coalescing::Enabled()" in out
-    # fabricated entries go before the real event's trailing entry
-    assert "fabricated_coalesced.push_back(e);" in out
-    # the stock path still passes the original vector when disabled
+    assert "stealth_coalescing::Virtualize(" in out
+    assert "stealth_coalescing::ObserveEvent(" in out
+    assert "coalescing_state_->Reset();" in out
+    # virtualized coalesced and predicted vectors replace the stock singleton
+    # lists only for real mouse pointermoves
     assert "*effective_coalesced" in out
+    assert "*effective_predicted" in out
     assert "&coalesced_events" in out
-    # include landed
+    assert "&predicted_events" in out
+    # the parent event timestamp follows the virtual hardware sample grid
+    assert "type, pointer_event_init, effective_event_time," in out
+    assert "DOMWindowPerformance::performance(*view)" in out
+    assert "coalesced_events, coalescing_epoch, *coalescing_state_" in out
+    # includes landed
+    assert "#include <cmath>" in out
+    assert "#include <memory>" in out
+    assert '#include "third_party/blink/renderer/core/timing/dom_window_performance.h"' in out
     assert '#include "third_party/blink/renderer/platform/stealth_coalescing.h"' in out
+
+
+def test_input_coalescing_factory_state_and_prediction_dep(fidelity_tree):
+    _run_coalescing()
+    header = (fidelity_tree / PEFH_REL).read_text()
+    assert "#include <memory>" in header
+    assert "namespace stealth_coalescing {\nstruct State;\n}" in header
+    assert "~PointerEventFactory();" in header
+    assert "std::unique_ptr<stealth_coalescing::State> coalescing_state_;" in header
+
+    build = (fidelity_tree / CORE_BUILD_REL).read_text()
+    assert '"//ui/base/prediction",' in build
 
 
 def test_input_coalescing_in_patch_ids():

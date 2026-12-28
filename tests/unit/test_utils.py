@@ -839,7 +839,7 @@ class TestChromeOptionsConsolidation:
         assert "--stealth-input-timing" not in options.arguments
 
     def test_input_coalescing_off_by_default(self, monkeypatch):
-        # opt-in experimental: fabrication is the riskiest input surface
+        # opt-in experimental: virtualization is the riskiest input surface
         monkeypatch.delenv("STEALTH_INPUT_COALESCING", raising=False)
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-coalescing"])
         assert "--stealth-input-coalescing" not in options.arguments
@@ -876,6 +876,21 @@ class TestChromeOptionsConsolidation:
         monkeypatch.setenv("STEALTH_INPUT_COALESCING", value)
         options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["input-coalescing"])
         assert "--stealth-input-coalescing" not in options.arguments
+
+    @pytest.mark.parametrize("rate", [125, 250, 500, 1000])
+    def test_input_coalescing_profile_poll_rate(self, monkeypatch, rate):
+        monkeypatch.setenv("STEALTH_INPUT_COALESCING", "1")
+        monkeypatch.setattr(utils, "_custom_chromium_has_patch", lambda patch: patch == "input-coalescing")
+        assert utils._input_stack_switches(rate) == [
+            "--stealth-input-coalescing",
+            f"--stealth-mouse-poll-rate={rate}",
+        ]
+
+    @pytest.mark.parametrize("rate", [None, 60, 333, 2000])
+    def test_input_coalescing_invalid_or_missing_poll_rate(self, monkeypatch, rate):
+        monkeypatch.setenv("STEALTH_INPUT_COALESCING", "1")
+        monkeypatch.setattr(utils, "_custom_chromium_has_patch", lambda patch: patch == "input-coalescing")
+        assert utils._input_stack_switches(rate) == ["--stealth-input-coalescing"]
 
     def test_software_webgl_on_by_default(self, monkeypatch):
         monkeypatch.delenv("STEALTH_SOFTWARE_WEBGL", raising=False)
