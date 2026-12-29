@@ -61,6 +61,16 @@ class TestProfilePool:
         cores = {p.cores for p in PROFILE_POOL}
         assert cores >= {4, 8, 12, 16}
 
+    def test_mouse_poll_rate_variety(self):
+        rates = {p.name: p.mouse_poll_hz for p in PROFILE_POOL}
+        assert set(rates.values()) == {125, 250, 500, 1000}
+        assert rates["desktop-1080p-gnome-alt"] == 250
+        assert rates["desktop-1080p-kde"] == 250
+        assert rates["desktop-1440p-tiling"] == 500
+        assert rates["desktop-1440p-kde"] == 1000
+        # commodity 125Hz mice remain the modal profile class
+        assert sum(rate == 125 for rate in rates.values()) >= len(rates) // 2
+
     def test_resolution_variety(self):
         resolutions = {(p.width, p.height) for p in PROFILE_POOL}
         assert (1920, 1080) in resolutions
@@ -91,6 +101,10 @@ class TestProfileValidation:
     def test_panel_out_of_range(self):
         with pytest.raises(ValueError, match="panel_height"):
             StealthProfile("bad", 1920, 1080, panel_height=1080, cores=8, ram_gb=8)
+
+    def test_mouse_poll_rate_allowed_values(self):
+        with pytest.raises(ValueError, match="mouse_poll_hz"):
+            StealthProfile("bad", 1920, 1080, panel_height=0, cores=8, ram_gb=8, mouse_poll_hz=333)
 
 
 class TestSeedParsing:
@@ -326,6 +340,23 @@ class TestUtilsIntegration:
         profile = StealthProfile("test", 1920, 1080, panel_height=0, cores=8, ram_gb=16)
         options = utils._build_chrome_options("standard", profile=profile, seed=12345)
         assert "--stealth-profile-seed=12345" not in options.arguments
+
+    def test_mouse_poll_rate_switch_passed_with_coalescing(self, utils, monkeypatch):
+        monkeypatch.setattr(utils, "_is_custom_chromium", lambda: True)
+        monkeypatch.setattr(utils, "_get_custom_chromium_manifest", lambda: {"patches": ["input-coalescing", "native-ua"]})
+        monkeypatch.setenv("STEALTH_INPUT_COALESCING", "1")
+        profile = StealthProfile("test", 1920, 1080, panel_height=0, cores=8, ram_gb=16, mouse_poll_hz=500)
+        options = utils._build_chrome_options("standard", profile=profile, seed=12345)
+        assert "--stealth-input-coalescing" in options.arguments
+        assert "--stealth-mouse-poll-rate=500" in options.arguments
+
+    def test_mouse_poll_rate_switch_requires_coalescing_optin(self, utils, monkeypatch):
+        monkeypatch.setattr(utils, "_is_custom_chromium", lambda: True)
+        monkeypatch.setattr(utils, "_get_custom_chromium_manifest", lambda: {"patches": ["input-coalescing", "native-ua"]})
+        monkeypatch.delenv("STEALTH_INPUT_COALESCING", raising=False)
+        profile = StealthProfile("test", 1920, 1080, panel_height=0, cores=8, ram_gb=16, mouse_poll_hz=1000)
+        options = utils._build_chrome_options("standard", profile=profile, seed=12345)
+        assert not [a for a in options.arguments if a.startswith("--stealth-mouse-poll-rate")]
 
     def test_avail_switch_manifest_gated(self, utils, monkeypatch):
         monkeypatch.setattr(utils, "_is_custom_chromium", lambda: True)

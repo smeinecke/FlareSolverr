@@ -1,9 +1,10 @@
 """Single-seed coherent hardware/OS identity profiles (issue #196).
 
 One master seed per browser launch deterministically selects a mutually
-consistent hardware profile: screen geometry, panel (taskbar) height and CPU
-core count are drawn as one coherent combination instead of being spoofed
-per-surface. The profile is propagated through native configuration channels:
+consistent hardware profile: screen geometry, panel (taskbar) height, CPU
+core count and input polling rate are drawn as one coherent combination
+instead of being spoofed per-surface. The profile is propagated through
+native configuration channels:
 
 - ``--window-size`` and CDP ``Emulation.setDeviceMetricsOverride`` carry the
   window/screen geometry (screen dims are physical; window dims fit the work
@@ -15,6 +16,8 @@ per-surface. The profile is propagated through native configuration channels:
 - ``--stealth-profile-seed`` carries the master seed into the browser so
   seed-derived native surfaces (Patch 17 storage quota, later noise patches)
   can derive their values in C++.
+- ``--stealth-mouse-poll-rate`` (Patch 22) carries the selected input polling
+  rate when coalesced-event virtualization is enabled.
 
 deviceMemory needs no patch: Chromium caps it at 8 by design and every pool
 profile carries a RAM class of 8 GiB or more, so the natural value is the
@@ -47,6 +50,7 @@ class StealthProfile:
     ram_gb: int  # informational; does not drive any surface (see module docstring)
     color_depth: int = 24
     panel_at_top: bool = False
+    mouse_poll_hz: int = 125
 
     def __post_init__(self) -> None:
         if self.cores < 2:
@@ -57,6 +61,8 @@ class StealthProfile:
             raise ValueError(f"{self.name}: width must be >= 1024")
         if self.panel_height < 0 or self.panel_height >= self.height:
             raise ValueError(f"{self.name}: panel_height out of range")
+        if self.mouse_poll_hz not in (125, 250, 500, 1000):
+            raise ValueError(f"{self.name}: mouse_poll_hz must be one of 125/250/500/1000")
 
     @property
     def avail_width(self) -> int:
@@ -91,16 +97,16 @@ class StealthProfile:
 # default panel ~32px, tiling/minimal window managers have none.
 PROFILE_POOL: tuple[StealthProfile, ...] = (
     StealthProfile("desktop-1080p-gnome", 1920, 1080, panel_height=27, cores=8, ram_gb=16, panel_at_top=True),
-    StealthProfile("desktop-1080p-gnome-alt", 1920, 1080, panel_height=28, cores=8, ram_gb=16, panel_at_top=True),
+    StealthProfile("desktop-1080p-gnome-alt", 1920, 1080, panel_height=28, cores=8, ram_gb=16, panel_at_top=True, mouse_poll_hz=250),
     StealthProfile("desktop-1080p-tiling", 1920, 1080, panel_height=0, cores=8, ram_gb=16),
-    StealthProfile("desktop-1080p-kde", 1920, 1080, panel_height=32, cores=12, ram_gb=32),
+    StealthProfile("desktop-1080p-kde", 1920, 1080, panel_height=32, cores=12, ram_gb=32, mouse_poll_hz=250),
     StealthProfile("laptop-1366-tiling", 1366, 768, panel_height=0, cores=4, ram_gb=8),
     StealthProfile("laptop-1366-gnome", 1366, 768, panel_height=28, cores=4, ram_gb=8, panel_at_top=True),
     StealthProfile("laptop-1536-gnome", 1536, 864, panel_height=28, cores=8, ram_gb=16, panel_at_top=True),
     StealthProfile("desktop-1600-gnome", 1600, 900, panel_height=28, cores=8, ram_gb=16, panel_at_top=True),
     StealthProfile("desktop-1440x900-gnome", 1440, 900, panel_height=28, cores=8, ram_gb=8, panel_at_top=True),
-    StealthProfile("desktop-1440p-tiling", 2560, 1440, panel_height=0, cores=16, ram_gb=32),
-    StealthProfile("desktop-1440p-kde", 2560, 1440, panel_height=32, cores=12, ram_gb=32),
+    StealthProfile("desktop-1440p-tiling", 2560, 1440, panel_height=0, cores=16, ram_gb=32, mouse_poll_hz=500),
+    StealthProfile("desktop-1440p-kde", 2560, 1440, panel_height=32, cores=12, ram_gb=32, mouse_poll_hz=1000),
 )
 
 PROFILE_WEIGHTS: tuple[int, ...] = (20, 15, 12, 8, 8, 5, 8, 7, 5, 6, 6)
