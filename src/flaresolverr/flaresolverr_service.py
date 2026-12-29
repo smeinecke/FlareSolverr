@@ -1617,9 +1617,17 @@ def _execute_actions(driver: BrowserContext, actions: list) -> list[Any | None]:
                     _s = el.size
                     _max_dx = max(4, _s.get("width", 30) // 4)
                     _max_dy = max(4, _s.get("height", 16) // 4)
-                    _dx = random.uniform(2, _max_dx) * random.choice([-1, 1])  # nosec B311
-                    _dy = random.uniform(-_max_dy, _max_dy)  # nosec B311
-                    driver.action_chain().move_to_element_with_offset(el, int(_dx), int(_dy)).pause(_random_delay(0.05, 0.15)).click().perform()
+                    _dx = int(random.uniform(2, _max_dx) * random.choice([-1, 1]))  # nosec B311
+                    _dy = int(random.uniform(-_max_dy, _max_dy))  # nosec B311
+                    click_point = None
+                    try:
+                        rect = driver.execute_script(utils._ELEMENT_RECT_SCRIPT, el)
+                        click_point = (rect["x"] + rect["width"] / 2.0 + _dx, rect["y"] + rect["height"] / 2.0 + _dy)
+                    except Exception as measure_error:  # noqa: BLE001
+                        logger.debug("Action click: pointer position measurement failed: %s", measure_error)
+                    driver.action_chain().move_to_element_with_offset(el, _dx, _dy).pause(_random_delay(0.05, 0.15)).click().perform()
+                    if click_point is not None:
+                        driver._flaresolverr_mouse_pos = click_point  # pyright: ignore[reportAttributeAccessIssue]
                 except Exception:  # noqa: BLE001
                     try:
                         alert_text = driver.get_alert_text()

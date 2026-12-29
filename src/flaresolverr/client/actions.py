@@ -64,7 +64,7 @@ class ActionQueue:
         """Click an element on the page.
 
         Scrolls the element into view and clicks. When human_like is True,
-        uses bezier-curve mouse movement for a more natural trajectory.
+        uses timed human-like mouse movement for a more natural trajectory.
 
         Args:
             selector: XPath expression to locate the element.
