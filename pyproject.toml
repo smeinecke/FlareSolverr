@@ -55,7 +55,7 @@ playwright = [
     "playwright>=1.50",
 ]
 camoufox = [
-    "camoufox[geoip]>=0.5.9,<0.5.10",
+    "camoufox[geoip]>=0.5.11,<0.5.12",
 ]
 
 [dependency-groups]
