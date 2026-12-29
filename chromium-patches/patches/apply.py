@@ -33,7 +33,7 @@ PATCH_IDS = [
     "chromedriver-cdc-removal",  # Patch 12: remove window.cdc_* injection
     "input-timing",  # Patch 15: CDP input timestamp perturbation (opt-in)
     "input-fidelity",  # Patch 16: input fidelity fixes (opt-in)
-    "input-coalescing",  # Patch 22: coalesced-event fabrication (opt-in, issue #195 L3)
+    "input-coalescing",  # Patch 22: stateful coalesced-event virtualization (opt-in, issue #280)
     "storage-quota",  # Patch 17: storage quota normalization (opt-in)
     "screen-avail",  # Patch 18: screen.availWidth/availHeight work-area override
     "net-timing",  # Patch 19: resource-timing DNS synthesis (opt-in)
@@ -1027,29 +1027,26 @@ class PatchApplier:
 
     def _patch_input_coalescing(self) -> None:
         # ------------------------------------------------------------------
-        # Patch 22 (opt-in): coalesced-event fabrication reproducing the
-        # reference binary's PointerEventFactory::Create patch (issue #195
-        # Layer 3), gated on --stealth-input-coalescing.
+        # Patch 22 (opt-in): stateful coalesced-event virtualization for
+        # CDP-dispatched pointer input (issue #280), gated on
+        # --stealth-input-coalescing.
         #
-        # Stock CDP input always yields getCoalescedEvents().length == 1
-        # (the WebCoalescedInputEvent constructor seeds the list with the
-        # event itself and no queue coalescing ever happens for
-        # one-at-a-time CDP dispatch). Real hardware at 125-1000Hz polling
-        # coalesces several moves per 60Hz frame, so a singleton batch on
-        # every move is a hard automation signal no timestamp jitter can
-        # fix. The patch fabricates a deterministic interior batch per
-        # pointermove: 3-5 total entries, positions lerp-interpolated
-        # along the previous->current movement vector with +-0.15px
-        # per-axis jitter, timestamps spread backwards inside the prior
-        # 16ms frame, seeded from the master profile seed so batches are
-        # deterministic per identity per movement. Fabricated entries are
-        # copies of the real event with only position/timestamp overridden,
-        # inserted before the real event's own entry - the list shape is
-        # indistinguishable from hardware coalescing.
+        # Stock CDP input always yields getCoalescedEvents().length == 1 and a
+        # singleton predicted-event list because one-at-a-time dispatch never
+        # feeds Chromium's real frame-aligned coalescing queue. The v2 model
+        # keeps a virtual hardware stream per PointerEventFactory: the profile
+        # carries a 125/250/500/1000Hz polling rate, a per-stream polling-grid
+        # phase derives batch counts from the measured dispatch gap, parent and
+        # coalesced timestamps stay on the document-relative integer-ms grid,
+        # and interior positions are integer-rounded like Linux input at DSF=1.
+        # The virtual samples feed a real ui::KalmanPredictor to produce the
+        # fractional predicted-event list real hardware exposes. Long gaps and
+        # non-move events reset the stream instead of pretending every missed
+        # frame dispatched.
         # ------------------------------------------------------------------
-        print("Patch 22: coalesced-event fabrication with --stealth-input-coalescing")
+        print("Patch 22: stateful coalesced-event virtualization with --stealth-input-coalescing")
 
-        # Forward the switch to renderer processes (the factory lives in
+        # Forward both switches to renderer processes (the factory lives in
         # blink, renderer-side).
         self.patch(
             "content/browser/renderer_host/render_process_host_impl.cc",
@@ -1058,8 +1055,8 @@ class PatchApplier:
             # (storage-quota, profile-seed) DO depend on input-fidelity
             # staying adjacent to the blank line before the switches entry.
             ('      "stealth-no-media-devices",\n      "stealth-input-fidelity",\n\n      switches::kWebRtcMaxCaptureFramerate,'),
-            ('      "stealth-no-media-devices",\n      "stealth-input-coalescing",\n      "stealth-input-fidelity",\n\n      switches::kWebRtcMaxCaptureFramerate,'),
-            "forward stealth-input-coalescing to renderer process command line",
+            ('      "stealth-no-media-devices",\n      "stealth-input-coalescing",\n      "stealth-mouse-poll-rate",\n      "stealth-input-fidelity",\n\n      switches::kWebRtcMaxCaptureFramerate,'),
+            "forward stealth-input-coalescing and stealth-mouse-poll-rate to renderer process command line",
         )
 
         # Generated helper header (same mechanism as stealth_noise.h).
@@ -1069,17 +1066,90 @@ class PatchApplier:
         ).read()
         self.write_file(header_path, header_content, "generate stealth coalescing helper header")
 
-        self.add_include(
-            "third_party/blink/renderer/core/events/pointer_event_factory.cc",
-            '#include "third_party/blink/renderer/platform/stealth_coalescing.h"',
+        # PointerEventFactory owns one virtual input stream per document/frame.
+        # The header only forward-declares the state; the complete generated
+        # type stays renderer-implementation-local in the .cc.
+        factory_h = "third_party/blink/renderer/core/events/pointer_event_factory.h"
+        factory_cc = "third_party/blink/renderer/core/events/pointer_event_factory.cc"
+        self.patch(
+            factory_h,
+            "#include <array>\n#include <optional>",
+            "#include <array>\n#include <memory>\n#include <optional>",
+            "include memory for coalescing state pointer",
+        )
+        self.patch(
+            factory_h,
+            "namespace blink {\n\n// Helper class for tracking the pointer ids",
+            "namespace stealth_coalescing {\nstruct State;\n}\n\nnamespace blink {\n\n// Helper class for tracking the pointer ids",
+            "forward-declare stealth coalescing state",
+        )
+        self.patch(
+            factory_h,
+            "  PointerEventFactory();\n",
+            "  PointerEventFactory();\n  ~PointerEventFactory();\n",
+            "declare PointerEventFactory destructor for incomplete state",
+        )
+        self.patch(
+            factory_h,
+            "  IncomingIdToPointerIdMap pointer_incoming_id_mapping_;",
+            "  IncomingIdToPointerIdMap pointer_incoming_id_mapping_;\n\n  std::unique_ptr<stealth_coalescing::State> coalescing_state_;",
+            "store per-factory coalescing state",
+        )
+        self.patch(
+            "third_party/blink/renderer/core/BUILD.gn",
+            '"//ui/base/dragdrop/mojom:mojom_blink",\n    "//ui/gfx:gfx_skia",',
+            '"//ui/base/dragdrop/mojom:mojom_blink",\n    "//ui/base/prediction",\n    "//ui/gfx:gfx_skia",',
+            "depend on ui prediction for virtual coalescing",
         )
 
-        # Fabricate the interior batch before the coalesced sequence is
-        # built. The vector is const&, so a merged copy is assembled only
-        # when the switch is active; the stock path passes the original
-        # reference through unchanged.
         self.patch(
-            "third_party/blink/renderer/core/events/pointer_event_factory.cc",
+            factory_cc,
+            '#include "third_party/blink/renderer/core/events/pointer_event_factory.h"\n\n#include "base/notreached.h"',
+            '#include "third_party/blink/renderer/core/events/pointer_event_factory.h"\n\n#include <cmath>\n#include <memory>\n\n#include "base/notreached.h"',
+            "include math and memory helpers for coalescing state construction",
+        )
+        self.add_include(
+            factory_cc,
+            '#include "third_party/blink/renderer/core/timing/dom_window_performance.h"',
+            after_patterns=[
+                '#include "third_party/blink/renderer/core/pointer_type_names.h"',
+                '#include "third_party/blink/renderer/core/frame/local_frame_view.h"',
+                '#include "base/notreached.h"',
+            ],
+        )
+        self.add_include(
+            factory_cc,
+            '#include "third_party/blink/renderer/platform/stealth_coalescing.h"',
+            after_patterns=[
+                '#include "third_party/blink/renderer/core/pointer_type_names.h"',
+                '#include "third_party/blink/renderer/core/timing/dom_window_performance.h"',
+                '#include "base/notreached.h"',
+            ],
+        )
+        self.patch(
+            factory_cc,
+            "PointerEventFactory::PointerEventFactory() {\n  Clear();\n}",
+            "PointerEventFactory::PointerEventFactory()\n    : coalescing_state_(stealth_coalescing::Enabled()\n                            ? std::make_unique<stealth_coalescing::State>()\n                            : nullptr) {\n  Clear();\n}\n\nPointerEventFactory::~PointerEventFactory() = default;",
+            "initialize per-factory coalescing state",
+        )
+        self.patch(
+            factory_cc,
+            "  pointer_id_to_attributes_.clear();\n  recently_removed_pointers_.clear();",
+            "  pointer_id_to_attributes_.clear();\n  recently_removed_pointers_.clear();\n  if (coalescing_state_) {\n    coalescing_state_->Reset();\n  }",
+            "reset coalescing state with pointer factory",
+        )
+        self.patch(
+            factory_cc,
+            "  SetEventSpecificFields(pointer_event_init, type);\n\n  HeapVector<Member<PointerEvent>> coalesced_pointer_events,\n      predicted_pointer_events;",
+            "  SetEventSpecificFields(pointer_event_init, type);\n\n  if (coalescing_state_) {\n    stealth_coalescing::ObserveEvent(web_pointer_event, *coalescing_state_);\n  }\n\n  HeapVector<Member<PointerEvent>> coalesced_pointer_events,\n      predicted_pointer_events;",
+            "observe pointer stream boundaries for coalescing",
+        )
+
+        # Virtualize only real mouse pointermoves whose upstream batch is the
+        # usual CDP singleton. Natural multi-entry batches keep their own
+        # timestamps/positions but still update the virtual predictor stream.
+        self.patch(
+            factory_cc,
             (
                 "  if (type == event_type_names::kPointermove ||\n"
                 "      type == event_type_names::kPointerrawupdate) {\n"
@@ -1088,32 +1158,54 @@ class PatchApplier:
                 "  }"
             ),
             (
+                "  Vector<WebPointerEvent> virtual_coalesced, virtual_predicted;\n"
+                "  const Vector<WebPointerEvent>* effective_coalesced = &coalesced_events;\n"
+                "  const Vector<WebPointerEvent>* effective_predicted = &predicted_events;\n"
+                "  base::TimeTicks effective_event_time = web_pointer_event.TimeStamp();\n"
+                "  // Event.timeStamp subtracts the clamped performance origin from the clamped\n"
+                "  // event time. Anchor virtual USB ticks to that origin's clamped absolute\n"
+                "  // position so their DOM-visible timestamps stay on an integer-ms grid.\n"
+                "  base::TimeTicks coalescing_epoch;\n"
+                "  if (view && coalescing_state_) {\n"
+                "    WindowPerformance* performance = DOMWindowPerformance::performance(*view);\n"
+                "    coalescing_epoch =\n"
+                "        base::TimeTicks() +\n"
+                "        base::Microseconds(std::llround(\n"
+                "            performance->ClampTimeResolution(\n"
+                "                performance->GetTimeOriginInternal().since_origin(),\n"
+                "                performance->CrossOriginIsolatedCapability()) *\n"
+                "            1000.0));\n"
+                "  }\n"
                 "  if (type == event_type_names::kPointermove ||\n"
                 "      type == event_type_names::kPointerrawupdate) {\n"
-                "    Vector<WebPointerEvent> fabricated_coalesced;\n"
-                "    const Vector<WebPointerEvent>* effective_coalesced =\n"
-                "        &coalesced_events;\n"
-                "    if (stealth_coalescing::Enabled()) {\n"
-                "      // Layer-3 fabrication (issue #195): CDP input never\n"
-                "      // produces multi-entry coalesced batches, but real\n"
-                "      // hardware at 125-1000Hz polling always does. Insert\n"
-                "      // deterministic interior entries before the real\n"
-                "      // event's own trailing entry.\n"
-                "      stealth_coalescing::Fabricate(\n"
-                "          web_pointer_event,\n"
-                "          GetLastPointerPosition(pointer_event_init->pointerId(),\n"
-                "                                 web_pointer_event, event_type),\n"
-                "          fabricated_coalesced);\n"
-                "      for (const auto& e : coalesced_events) {\n"
-                "        fabricated_coalesced.push_back(e);\n"
-                "      }\n"
-                "      effective_coalesced = &fabricated_coalesced;\n"
+                "    if (type == event_type_names::kPointermove && coalescing_state_ &&\n"
+                "        stealth_coalescing::Virtualize(\n"
+                "            web_pointer_event,\n"
+                "            GetLastPointerPosition(pointer_event_init->pointerId(),\n"
+                "                                   web_pointer_event, event_type),\n"
+                "            coalesced_events, coalescing_epoch, *coalescing_state_,\n"
+                "            virtual_coalesced, virtual_predicted,\n"
+                "            effective_event_time)) {\n"
+                "      effective_coalesced = &virtual_coalesced;\n"
+                "      effective_predicted = &virtual_predicted;\n"
                 "    }\n"
                 "    coalesced_pointer_events = CreateEventSequence(\n"
                 "        web_pointer_event, pointer_event_init, *effective_coalesced, view);\n"
                 "  }"
             ),
-            "fabricate coalesced batch in PointerEventFactory::Create with --stealth-input-coalescing",
+            "virtualize coalesced and predicted batches in PointerEventFactory::Create",
+        )
+        self.patch(
+            factory_cc,
+            "  if (type == event_type_names::kPointermove) {\n    predicted_pointer_events = CreateEventSequence(\n        web_pointer_event, pointer_event_init, predicted_events, view);\n  }",
+            "  if (type == event_type_names::kPointermove) {\n    predicted_pointer_events = CreateEventSequence(\n        web_pointer_event, pointer_event_init, *effective_predicted, view);\n  }",
+            "use virtual predicted events for pointermove",
+        )
+        self.patch(
+            factory_cc,
+            "      type, pointer_event_init, web_pointer_event.TimeStamp(),",
+            "      type, pointer_event_init, effective_event_time,",
+            "use virtual hardware timestamp for parent pointermove",
         )
 
     def _patch_screen_avail(self) -> None:
