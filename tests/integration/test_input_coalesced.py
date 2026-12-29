@@ -13,6 +13,7 @@ gets a fresh time origin, so cross-launch byte replay is meaningless here.
 
 import json
 import os
+import random
 import shutil
 import subprocess
 import tempfile
@@ -66,6 +67,56 @@ for (const t of ['pointerdown','pointermove','pointerup','pointercancel']) {
 </script></body></html>
 """
 
+INPUT_CHILD_HTML = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>input child probe</title></head>
+<body>
+<script>
+window.childLog = [];
+function snap(e) {
+  let coalesced = null;
+  if (typeof e.getCoalescedEvents === 'function') {
+    try {
+      coalesced = e.getCoalescedEvents().map(c => ({x: c.clientX, y: c.clientY, ts: c.timeStamp}));
+    } catch (err) {}
+  }
+  window.childLog.push({
+    type: e.type, ts: e.timeStamp, x: e.clientX, y: e.clientY,
+    buttons: e.buttons, pressure: e.pressure, pointerId: e.pointerId,
+    isTrusted: e.isTrusted, coalescedCount: coalesced ? coalesced.length : null,
+  });
+}
+for (const t of ['pointerdown','pointermove','pointerup','pointercancel','click']) {
+  document.addEventListener(t, snap);
+}
+</script></body></html>
+"""
+
+INPUT_METRICS_HTML = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>input metrics probe</title></head>
+<body>
+<button id="click-target" style="position:absolute;left:80px;top:320px;width:160px;height:50px">target</button>
+<iframe id="challenge-frame" src="/child.html" style="position:absolute;left:350px;top:320px;width:300px;height:90px;border:0"></iframe>
+<script>
+window.parentLog = [];
+function snap(e) {
+  let coalesced = null;
+  if (typeof e.getCoalescedEvents === 'function') {
+    try {
+      coalesced = e.getCoalescedEvents().map(c => ({x: c.clientX, y: c.clientY, ts: c.timeStamp}));
+    } catch (err) {}
+  }
+  window.parentLog.push({
+    type: e.type, target: e.target.id || e.target.nodeName, ts: e.timeStamp,
+    x: e.clientX, y: e.clientY, buttons: e.buttons, pointerId: e.pointerId,
+    isTrusted: e.isTrusted, coalescedCount: coalesced ? coalesced.length : null,
+  });
+}
+for (const t of ['pointerdown','pointermove','pointerup','pointercancel','click']) {
+  document.addEventListener(t, snap);
+}
+</script></body></html>
+"""
+
 
 def _chrome_exe():
     from flaresolverr import utils
@@ -80,7 +131,12 @@ class _ProbeServer:
                 pass
 
             def do_GET(self):
-                data = PROBE_HTML.encode()
+                if self.path.startswith("/metrics.html"):
+                    data = INPUT_METRICS_HTML.encode()
+                elif self.path.startswith("/child.html"):
+                    data = INPUT_CHILD_HTML.encode()
+                else:
+                    data = PROBE_HTML.encode()
                 self.send_response(200)
                 self.send_header("content-type", "text/html")
                 self.send_header("content-length", str(len(data)))
@@ -342,6 +398,194 @@ class TestInputCoalescedContract(unittest.TestCase):
         # chromedriver drag: movement deltas must be nonzero along the gesture
         deltas = [(e["movementX"], e["movementY"]) for e in drag_moves]
         self.assertTrue(any(abs(dx) > 0 or abs(dy) > 0 for dx, dy in deltas), "drag moves must carry movement deltas")
+
+
+class TestProductionMouseInputMetrics(unittest.TestCase):
+    """DOM-visible fidelity metrics for the shared production click plans."""
+
+    def _driver(self):
+        import sys
+
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+        os.environ.setdefault("STEALTH_PROFILE_SEED", "12345")
+        from flaresolverr import utils
+
+        return utils.get_webdriver()
+
+    @staticmethod
+    def _click_metrics(log, rect):
+        downs = [e for e in log if e["type"] == "pointerdown"]
+        ups = [e for e in log if e["type"] == "pointerup"]
+        assert len(downs) == 1
+        assert len(ups) == 1
+        down_idx = log.index(downs[0])
+        up_idx = log.index(ups[0])
+        pre_moves = [e for e in log[:down_idx] if e["type"] == "pointermove"]
+        timestamps = [e["ts"] for e in pre_moves]
+        gaps = [b - a for a, b in zip(timestamps, timestamps[1:]) if b > a]
+        median_gap = sorted(gaps)[len(gaps) // 2] if gaps else None
+        center = (rect["x"] + rect["width"] / 2.0, rect["y"] + rect["height"] / 2.0)
+        center_distance = ((downs[0]["x"] - center[0]) ** 2 + (downs[0]["y"] - center[1]) ** 2) ** 0.5
+        fractional = sum(1 for e in log if e["x"] % 1 or e["y"] % 1)
+        counts = [e["coalescedCount"] for e in pre_moves if e["coalescedCount"] is not None]
+        return {
+            "pre_moves": len(pre_moves),
+            "distinct_timestamps": len(set(timestamps)),
+            "median_gap_ms": median_gap,
+            "hold_ms": ups[0]["ts"] - downs[0]["ts"],
+            "center_distance": center_distance,
+            "fractional_events": fractional,
+            "coalesced_counts": counts,
+            "down": downs[0],
+            "up": ups[0],
+        }
+
+    def test_human_like_click_dom_metrics(self):
+        from flaresolverr import utils
+
+        with _ProbeServer() as probe:
+            driver = self._driver()
+            try:
+                driver.get(f"http://127.0.0.1:{probe.port}/metrics.html")
+                time.sleep(1.0)
+                driver.execute_script("window.parentLog = []")
+                target = driver.find_element("id", "click-target")
+                rect = driver.execute_script("const r = arguments[0].getBoundingClientRect(); return {x:r.left,y:r.top,width:r.width,height:r.height};", target)
+                utils._human_like_click(driver, target)
+                time.sleep(0.4)
+                log = json.loads(driver.execute_script("return JSON.stringify(window.parentLog)"))
+            finally:
+                driver.quit()
+
+        metrics = self._click_metrics(log, rect)
+        print(f"\n  human-like click metrics: {metrics}")
+        self.assertTrue(all(e["isTrusted"] for e in log), "production click emitted untrusted events")
+        self.assertGreaterEqual(metrics["pre_moves"], 5, "too few browser-visible pre-press moves")
+        self.assertGreaterEqual(metrics["distinct_timestamps"], 5, "pre-press moves were collapsed onto one timestamp")
+        self.assertIsNotNone(metrics["median_gap_ms"])
+        self.assertLess(metrics["median_gap_ms"], 150, "W3C transport still serializes slow pointer moves")
+        self.assertGreater(metrics["hold_ms"], 0)
+        self.assertLess(metrics["hold_ms"], 200, "click hold regressed beyond the human range")
+        self.assertEqual(metrics["fractional_events"], 0, "DOM events exposed fractional device pixels")
+        self.assertTrue(all(c >= 1 for c in metrics["coalesced_counts"]))
+        self.assertGreaterEqual(metrics["down"]["x"], rect["x"])
+        self.assertLess(metrics["down"]["x"], rect["x"] + rect["width"])
+        self.assertGreaterEqual(metrics["down"]["y"], rect["y"])
+        self.assertLess(metrics["down"]["y"], rect["y"] + rect["height"])
+        self.assertLessEqual(metrics["center_distance"], max(rect["width"], rect["height"]) / 2.0)
+
+
+    def test_action_chain_click_preserves_pointer_continuity(self):
+        from unittest import mock
+
+        from flaresolverr import flaresolverr_service as svc, utils
+        from flaresolverr.backends.browser_context import get_browser_context
+
+        with _ProbeServer() as probe:
+            driver = self._driver()
+            try:
+                context = get_browser_context(driver)
+                driver.get(f"http://127.0.0.1:{probe.port}/metrics.html")
+                time.sleep(1.0)
+                svc._execute_actions(context, [{"type": "click", "selector": "//button[@id='click-target']", "humanLike": False}])
+                stash = context._flaresolverr_mouse_pos
+                self.assertIsNotNone(stash, "ordinary action-chain click did not update the pointer stash")
+                driver.execute_script("window.parentLog = []")
+                with mock.patch.object(utils.random, "gauss", lambda mu, sigma: mu):
+                    svc._execute_actions(context, [{"type": "click", "selector": "//button[@id='click-target']", "humanLike": True}])
+                time.sleep(0.2)
+                log = json.loads(driver.execute_script("return JSON.stringify(window.parentLog)"))
+            finally:
+                driver.quit()
+
+        first_move = next(e for e in log if e["type"] == "pointermove")
+        distance = ((first_move["x"] - stash[0]) ** 2 + (first_move["y"] - stash[1]) ** 2) ** 0.5
+        print(f"  mixed-click continuity: stash={stash} firstMove=({first_move['x']},{first_move['y']}) distance={distance:.2f}px")
+        self.assertLessEqual(distance, 2.0, "human-like click teleported instead of resuming after an ordinary click")
+
+    def test_turnstile_click_crosses_iframe_boundary_visibly(self):
+        from flaresolverr import turnstile_click
+
+        with _ProbeServer() as probe:
+            driver = self._driver()
+            try:
+                driver.get(f"http://127.0.0.1:{probe.port}/metrics.html")
+                time.sleep(1.0)
+                rect = driver.execute_script(
+                    "const r = document.getElementById('challenge-frame').getBoundingClientRect();"
+                    "return {x:r.left,y:r.top,width:r.width,height:r.height};"
+                )
+                iframe_rect = (rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"])
+                target = (iframe_rect[0] + 35.0, (iframe_rect[1] + iframe_rect[3]) / 2.0)
+                driver.execute_script(
+                    "window.parentLog = [];"
+                    "const f = document.getElementById('challenge-frame');"
+                    "if (f.contentWindow) f.contentWindow.childLog = [];"
+                )
+                driver._flaresolverr_mouse_pos = None
+                original_rng = turnstile_click._rng
+                turnstile_click._rng = random.Random(0)
+                try:
+                    turnstile_click._human_click(driver, target[0], target[1], iframe_rect)
+                finally:
+                    turnstile_click._rng = original_rng
+                time.sleep(0.4)
+                parent_log = json.loads(driver.execute_script("return JSON.stringify(window.parentLog)"))
+                child_log = json.loads(
+                    driver.execute_script("return JSON.stringify(document.getElementById('challenge-frame').contentWindow.childLog)")
+                )
+            finally:
+                driver.quit()
+
+        child_moves = [e for e in child_log if e["type"] == "pointermove"]
+        child_downs = [e for e in child_log if e["type"] == "pointerdown"]
+        child_ups = [e for e in child_log if e["type"] == "pointerup"]
+        parent_moves = [e for e in parent_log if e["type"] == "pointermove"]
+        self.assertTrue(child_moves, "iframe saw no pointer entry")
+        self.assertEqual(len(child_downs), 1)
+        self.assertEqual(len(child_ups), 1)
+        down_idx = child_log.index(child_downs[0])
+        up_idx = child_log.index(child_ups[0])
+        held_moves = [e for e in child_log[down_idx + 1 : up_idx] if e["type"] == "pointermove"]
+        self.assertTrue(held_moves, "seeded click plan should include a held release adjustment")
+        for e in held_moves:
+            self.assertEqual(e["buttons"], 1, "held CDP move lost button state")
+            self.assertEqual(e["pressure"], 0.5, "held CDP move lost pointer pressure")
+        self.assertEqual(child_downs[0]["pressure"], 0.5)
+        first_child = child_moves[0]
+        prior_parent = [e for e in parent_moves if e["ts"] <= first_child["ts"]]
+        self.assertTrue(prior_parent, "no parent pointer move precedes iframe entry")
+        parent_last = prior_parent[-1]
+        child_global = (iframe_rect[0] + first_child["x"], iframe_rect[1] + first_child["y"])
+        entry_jump = min(
+            ((child_global[0] - e["x"]) ** 2 + (child_global[1] - e["y"]) ** 2) ** 0.5
+            for e in prior_parent
+        )
+        edge_depth = min(
+            first_child["x"],
+            first_child["y"],
+            (iframe_rect[2] - iframe_rect[0]) - first_child["x"],
+            (iframe_rect[3] - iframe_rect[1]) - first_child["y"],
+        )
+        hold = child_ups[0]["ts"] - child_downs[0]["ts"]
+        fractional = sum(1 for e in parent_log + child_log if e["x"] % 1 or e["y"] % 1)
+        counts = [
+            e["coalescedCount"]
+            for e in parent_log + child_log
+            if e["type"] == "pointermove" and e["coalescedCount"] is not None
+        ]
+        print(
+            f"\n  iframe entry: jump={entry_jump:.1f}px depth={edge_depth:.1f}px "
+            f"childMoves={len(child_moves)} hold={hold:.1f}ms coalesced={counts} "
+            f"firstChild={first_child} lastParent={parent_last}"
+        )
+        self.assertTrue(all(e["isTrusted"] for e in parent_log + child_log))
+        self.assertLessEqual(entry_jump, 80.0, "pointer teleports when entering the iframe")
+        self.assertLessEqual(edge_depth, 32.0, "first iframe event lands deep inside the widget")
+        self.assertGreater(hold, 0)
+        self.assertLess(hold, 200)
+        self.assertEqual(fractional, 0)
+        self.assertTrue(all(c >= 1 for c in counts))
 
 
 class TestInputCoalescingFabrication(unittest.TestCase):

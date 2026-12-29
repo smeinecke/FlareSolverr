@@ -17,8 +17,8 @@ def test_sanitize_user_agent_removes_headless_token():
 
 def test_human_like_click_uses_viewport_coords_after_scroll():
     # Regression: element.location is document-space - an element below the
-    # fold produced viewport-out-of-bounds ActionChains targets. The click
-    # must scrollIntoView and measure via getBoundingClientRect instead.
+    # fold produced viewport-out-of-bounds mouse targets. The click must
+    # scrollIntoView and measure via getBoundingClientRect instead.
     driver = MagicMock()
     in_view_rect = {"x": 300.0, "y": 200.0, "width": 120.0, "height": 40.0}
     scripts = []
@@ -33,15 +33,15 @@ def test_human_like_click_uses_viewport_coords_after_scroll():
             return 600
         return None
 
+    plans = []
+
+    def play(plan):
+        plans.append(plan)
+        return plan.release_position
+
     driver.execute_script.side_effect = exec_script
     driver._flaresolverr_mouse_pos = None
-
-    chains = MagicMock()
-    chains.move_to_element_with_offset.return_value = chains
-    chains.move_by_offset.return_value = chains
-    chains.pause.return_value = chains
-    chains.click.return_value = chains
-    driver.action_chain.return_value = chains
+    driver.play_mouse_click.side_effect = play
 
     element = MagicMock()
     element.location = {"x": 300, "y": 5000}
@@ -51,12 +51,10 @@ def test_human_like_click_uses_viewport_coords_after_scroll():
 
     assert any("scrollIntoView" in s for s in scripts)
     assert any("getBoundingClientRect" in s for s in scripts)
-    chains.move_to_element_with_offset.assert_called_once()
-    dx, dy = chains.move_to_element_with_offset.call_args[0][1:3]
-    center_x = in_view_rect["x"] + in_view_rect["width"] / 2
-    center_y = in_view_rect["y"] + in_view_rect["height"] / 2
-    assert 0 <= center_x + dx <= 800
-    assert 0 <= center_y + dy <= 600
+    assert len(plans) == 1
+    assert all(0 <= sample.x < 800 and 0 <= sample.y < 600 for sample in plans[0].samples)
+    assert 300 <= plans[0].press_position[0] < 420
+    assert 200 <= plans[0].press_position[1] < 240
 
 
 def _make_click_driver(viewport=(800, 600), rect=None, mouse_pos=None):
@@ -64,6 +62,7 @@ def _make_click_driver(viewport=(800, 600), rect=None, mouse_pos=None):
     if rect is None:
         rect = {"x": 300.0, "y": 200.0, "width": 120.0, "height": 40.0}
     driver = MagicMock()
+    plans = []
 
     def exec_script(script, *_args):
         if "getBoundingClientRect" in script:
@@ -74,66 +73,65 @@ def _make_click_driver(viewport=(800, 600), rect=None, mouse_pos=None):
             return viewport[1]
         return None
 
+    def play(plan):
+        plans.append(plan)
+        return plan.release_position
+
     driver.execute_script.side_effect = exec_script
     driver._flaresolverr_mouse_pos = mouse_pos
-
-    chains = MagicMock()
-    chains.move_to_element_with_offset.return_value = chains
-    chains.move_by_offset.return_value = chains
-    chains.pause.return_value = chains
-    chains.click.return_value = chains
-    driver.action_chain.return_value = chains
-    return driver, chains
+    driver.play_mouse_click.side_effect = play
+    return driver, plans
 
 
 def test_human_like_click_stashes_mouse_position():
-    driver, _chains = _make_click_driver()
+    driver, _plans = _make_click_driver()
     element = MagicMock()
 
     utils._human_like_click(driver, element)
 
     pos = driver._flaresolverr_mouse_pos
     assert pos is not None
-    assert 0 <= pos[0] <= 800
-    assert 0 <= pos[1] <= 600
+    assert 0 <= pos[0] < 800
+    assert 0 <= pos[1] < 600
 
 
 def test_human_like_click_resumes_from_stashed_position():
-    # With the pointer already near the target, the anchor offset must be
-    # small - the movement resumes instead of teleporting to a viewport edge.
-    driver, chains = _make_click_driver(mouse_pos=(380.0, 230.0))
+    # With the pointer already near the target, the first move resumes instead
+    # of teleporting to a viewport edge.
+    driver, plans = _make_click_driver(mouse_pos=(380.0, 230.0))
     element = MagicMock()
 
     utils._human_like_click(driver, element)
 
-    dx, dy = chains.move_to_element_with_offset.call_args[0][1:3]
-    center_x = 300.0 + 120.0 / 2
-    center_y = 200.0 + 40.0 / 2
-    assert abs(center_x + dx - 380.0) < 30
-    assert abs(center_y + dy - 230.0) < 30
+    assert len(plans) == 1
+    first = plans[0].samples[0]
+    assert abs(first.x - 380.0) < 5
+    assert abs(first.y - 230.0) < 5
 
 
 def test_human_like_click_falls_back_to_edge_for_offscreen_stash():
     # A stash outside the viewport (window resized) must not resume there.
-    driver, chains = _make_click_driver(mouse_pos=(5000.0, 5000.0))
+    driver, plans = _make_click_driver(mouse_pos=(5000.0, 5000.0))
     element = MagicMock()
 
     utils._human_like_click(driver, element)
 
-    dx, dy = chains.move_to_element_with_offset.call_args[0][1:3]
-    center_x = 300.0 + 120.0 / 2
-    center_y = 200.0 + 40.0 / 2
-    assert 0 <= center_x + dx <= 800
-    assert 0 <= center_y + dy <= 600
+    assert len(plans) == 1
+    first = plans[0].samples[0]
+    assert 0 <= first.x < 800
+    assert 0 <= first.y < 600
+    assert driver._flaresolverr_mouse_pos != (5000.0, 5000.0)
 
 
-def test_generate_bezier_curve_explicit_num_steps():
-    points = utils._generate_bezier_curve((0.0, 0.0), (100.0, 50.0), control_points=1, num_steps=8)
-    assert len(points) == 9
-    assert points[0] == (0.0, 0.0)
+def test_human_like_click_clears_position_on_playback_failure():
+    driver, _plans = _make_click_driver(mouse_pos=(380.0, 230.0))
+    driver.play_mouse_click.side_effect = RuntimeError("input failed")
+    element = MagicMock()
 
-    default_points = utils._generate_bezier_curve((0.0, 0.0), (100.0, 50.0), control_points=1)
-    assert 16 <= len(default_points) <= 26
+    with pytest.raises(RuntimeError, match="input failed"):
+        utils._human_like_click(driver, element)
+
+    assert driver._flaresolverr_mouse_pos is None
 
 
 def test_sanitize_user_agent_keeps_regular_user_agent():
@@ -1376,19 +1374,9 @@ class TestScreenSizeOverride:
         assert "--stealth-screen-avail-size" in joined2
 
 
-def _replay_click_positions(chains, center):
-    """Replay the recorded action chain into absolute pointer positions."""
-    positions = []
-    anchor = chains.move_to_element_with_offset.call_args[0][1:3]
-    x = center[0] + anchor[0]
-    y = center[1] + anchor[1]
-    positions.append((x, y))
-    for call in chains.move_by_offset.call_args_list:
-        dx, dy = call[0][0], call[0][1]
-        x += dx
-        y += dy
-        positions.append((x, y))
-    return positions
+def _replay_click_positions(plan):
+    """Return the absolute pointer positions from a generated click plan."""
+    return [(sample.x, sample.y) for sample in plan.samples] + [plan.release_position]
 
 
 def _patch_extreme_randomness(monkeypatch, direction):
@@ -1417,14 +1405,14 @@ def test_human_like_click_never_leaves_viewport(monkeypatch, direction, rect):
     # viewport, every absolute pointer position must still remain inside it.
     _patch_extreme_randomness(monkeypatch, direction)
     viewport = (800, 600)
-    driver, chains = _make_click_driver(viewport=viewport, rect=rect)
+    driver, plans = _make_click_driver(viewport=viewport, rect=rect)
     element = MagicMock()
 
     utils._human_like_click(driver, element)
 
-    center = (rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
-    positions = _replay_click_positions(chains, center)
-    assert len(positions) > 3
+    assert len(plans) == 1
+    positions = _replay_click_positions(plans[0])
+    assert positions
     for pos in positions:
         assert 0 <= pos[0] <= viewport[0] - 1, f"x out of bounds: {pos}"
         assert 0 <= pos[1] <= viewport[1] - 1, f"y out of bounds: {pos}"
@@ -1441,18 +1429,15 @@ def test_human_like_click_target_stays_inside_element(monkeypatch):
     monkeypatch.setattr(utils.random, "randint", lambda a, b: b)
     monkeypatch.setattr(utils.random, "choice", lambda seq: seq[0])
     rect = {"x": 300.0, "y": 200.0, "width": 20.0, "height": 10.0}
-    driver, chains = _make_click_driver(rect=rect)
+    driver, plans = _make_click_driver(rect=rect)
     element = MagicMock()
 
     utils._human_like_click(driver, element)
 
-    # The chain's convergence point before the intentional press wiggle (the
-    # final move_by_offset) must be the element-clamped target.
-    center = (rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
-    positions = _replay_click_positions(chains, center)
-    pre_wiggle = positions[-2]
-    assert rect["x"] <= pre_wiggle[0] <= rect["x"] + rect["width"] - 1
-    assert rect["y"] <= pre_wiggle[1] <= rect["y"] + rect["height"] - 1
+    assert len(plans) == 1
+    press = plans[0].press_position
+    assert rect["x"] <= press[0] <= rect["x"] + rect["width"] - 1
+    assert rect["y"] <= press[1] <= rect["y"] + rect["height"] - 1
 
 
 def test_configure_headless_skips_xvfb_for_custom_chromium(monkeypatch):
