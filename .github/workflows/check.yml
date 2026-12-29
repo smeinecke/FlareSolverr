@@ -545,6 +545,7 @@ jobs:
           HTTPBIN_URL: http://127.0.0.1:8080
           DRIVER_BACKEND: ${{ matrix.backend }}
           CHROME_EXE_PATH: ${{ matrix.backend == 'custom_chromium' && '/tmp/chromium/chrome' || '' }}
+          CLOUDFLARE_FIXTURE_URL: ${{ secrets.CLOUDFLARE_FIXTURE_URL }}
         run: |
           test_files=(
             tests/integration/test_api.py
