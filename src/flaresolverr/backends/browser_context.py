@@ -2,6 +2,8 @@ from typing import Any, Protocol, runtime_checkable
 
 from selenium.webdriver.chrome.webdriver import WebDriver
 
+from flaresolverr.mouse_input import MouseClickPlan
+
 
 @runtime_checkable
 class Element(Protocol):
@@ -106,6 +108,7 @@ class BrowserContext(Protocol):
 
     # Actions
     def action_chain(self) -> ActionChainBuilder: ...
+    def play_mouse_click(self, plan: MouseClickPlan) -> tuple[int, int]: ...
 
     # Waits
     def wait_for_presence(self, by: str, value: str, timeout: float) -> Element: ...

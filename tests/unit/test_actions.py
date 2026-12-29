@@ -31,6 +31,7 @@ def _make_driver():
     driver.page_source = "<html></html>"
     driver.get_cookies.return_value = []
     driver._flaresolverr_mouse_pos = None
+    driver.play_mouse_click.side_effect = lambda plan: plan.release_position
     driver.execute_script.return_value = None
     # innerWidth/innerHeight and element rects used by _human_like_click
     driver.execute_script.side_effect = lambda script, *_: (
@@ -67,11 +68,17 @@ def _patch_action_chains(driver):
     return chains
 
 
+def _patch_utils_human_click(monkeypatch):
+    calls = []
+    monkeypatch.setattr(svc.utils, "_human_like_click", lambda d, e: calls.append((d, e)))
+    return calls
+
+
 class TestFillAction:
     def test_clears_and_types_value(self, monkeypatch):
         driver = _make_driver()
         el = _patch_wait(driver, monkeypatch)
-        _patch_action_chains(driver)
+        human_calls = _patch_utils_human_click(monkeypatch)
         monkeypatch.setattr(svc.time, "sleep", lambda _: None)
 
         svc._execute_actions(driver, [
@@ -81,11 +88,12 @@ class TestFillAction:
         el.clear.assert_called_once()
         typed = "".join(c for (c,) in (a.args for a in el.send_keys.call_args_list))
         assert typed == "hi@x.com"
+        assert human_calls == [(driver, el)]
 
     def test_types_each_char_individually(self, monkeypatch):
         driver = _make_driver()
         el = _patch_wait(driver, monkeypatch)
-        _patch_action_chains(driver)
+        _patch_utils_human_click(monkeypatch)
         monkeypatch.setattr(svc.time, "sleep", lambda _: None)
 
         svc._execute_actions(driver, [
@@ -98,7 +106,7 @@ class TestFillAction:
     def test_empty_value_clears_without_typing(self, monkeypatch):
         driver = _make_driver()
         el = _patch_wait(driver, monkeypatch)
-        _patch_action_chains(driver)
+        _patch_utils_human_click(monkeypatch)
         monkeypatch.setattr(svc.time, "sleep", lambda _: None)
 
         svc._execute_actions(driver, [{"type": "fill", "selector": "//input", "value": ""}])
@@ -109,7 +117,7 @@ class TestFillAction:
     def test_scrolls_into_view(self, monkeypatch):
         driver = _make_driver()
         _patch_wait(driver, monkeypatch)
-        _patch_action_chains(driver)
+        _patch_utils_human_click(monkeypatch)
         monkeypatch.setattr(svc.time, "sleep", lambda _: None)
         scripts = []
 
@@ -132,7 +140,7 @@ class TestFillAction:
     def test_uses_xpath_locator(self, monkeypatch):
         driver = _make_driver()
         el = _patch_wait(driver, monkeypatch)
-        _patch_action_chains(driver)
+        _patch_utils_human_click(monkeypatch)
         monkeypatch.setattr(svc.time, "sleep", lambda _: None)
         captured = []
         driver.wait_for_presence.side_effect = lambda by, value, timeout: captured.append((by, value)) or el
@@ -163,7 +171,18 @@ class TestClickAction:
         chains.move_to_element_with_offset.assert_called_once()
         chains.click.assert_called_once()
 
-    def test_human_like_true_calls_bezier(self, monkeypatch):
+    def test_nonhuman_click_updates_mouse_position_stash(self, monkeypatch):
+        driver = _make_driver()
+        el = _patch_wait(driver, monkeypatch)
+        monkeypatch.setattr(svc.time, "sleep", lambda _: None)
+        chains = _patch_action_chains(driver)
+
+        svc._execute_actions(driver, [{"type": "click", "selector": "//button", "humanLike": False}])
+
+        _, dx, dy = chains.move_to_element_with_offset.call_args.args
+        assert driver._flaresolverr_mouse_pos == (100.0 + 120.0 / 2.0 + dx, 200.0 + 40.0 / 2.0 + dy)
+
+    def test_human_like_true_uses_mouse_plan(self, monkeypatch):
         driver = _make_driver()
         _patch_wait(driver, monkeypatch)
         monkeypatch.setattr(svc.time, "sleep", lambda _: None)

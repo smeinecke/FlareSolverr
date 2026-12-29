@@ -83,7 +83,7 @@ class V1RequestBase:
     # Optional list of browser actions to perform after the page loads (before capturing the result).
     # Supported action types:
     #   {"type": "fill",           "selector": "//input[@id='id']", "value": "text"} - clear and type into a field
-    #   {"type": "click",          "selector": "//button", "humanLike": false} - click; set humanLike=true for bezier-curve mouse movement
+    #   {"type": "click",          "selector": "//button", "humanLike": false} - click; set humanLike=true for timed human-like mouse movement
     #   {"type": "wait_for",       "selector": "//div[@id='result']"}    - wait until selector is visible
     #   {"type": "wait",           "seconds": 2}                         - sleep N seconds
     #   {"type": "eval",           "script": "return document.title"}      - execute JS and capture result
