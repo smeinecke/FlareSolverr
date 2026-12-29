@@ -181,6 +181,35 @@ class TestTurnstileRetryFix:
         assert token is not None
         assert token == "valid_token_123"
 
+    def test_tabs_path_prefers_direct_turnstile_click(self):
+        """tabs_till_verify uses exact CDP targeting when the widget is reachable."""
+
+        mock_driver = MockWebDriver()
+
+        with patch.object(service, "click_turnstile", return_value=True) as direct_click, \
+             patch.object(service.CloudflareService, "_click_verify") as keyboard_click, \
+             patch.object(time, 'sleep', side_effect=lambda s: None):
+            token = service._get_turnstile_token(mock_driver, tabs=3)
+
+        assert token == "valid_token_123"
+        assert direct_click.call_count == 2
+        direct_click.assert_called_with(mock_driver)
+        keyboard_click.assert_not_called()
+
+    def test_tabs_path_falls_back_to_keyboard_click(self):
+        """The legacy TAB+SPACE path remains for drivers without a reachable widget."""
+
+        mock_driver = MockWebDriver()
+
+        with patch.object(service, "click_turnstile", return_value=False), \
+             patch.object(service.CloudflareService, "_click_verify") as keyboard_click, \
+             patch.object(time, 'sleep', side_effect=lambda s: None):
+            token = service._get_turnstile_token(mock_driver, tabs=3)
+
+        assert token == "valid_token_123"
+        assert keyboard_click.call_count == 2
+        keyboard_click.assert_called_with(mock_driver, num_tabs=3)
+
 
 class TestTurnstileIntegration:
     """Integration tests for turnstile captcha resolution."""

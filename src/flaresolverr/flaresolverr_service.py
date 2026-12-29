@@ -6,6 +6,7 @@ import os
 import platform
 import random
 import re
+import subprocess  # nosec B404
 import sys
 import threading
 import time
@@ -1118,6 +1119,31 @@ def _create_one_off_driver(req: V1RequestBase, req_stealth_mode: str | None) -> 
     return driver
 
 
+def _terminate_disposable_chromedriver(driver: WebDriver | BrowserContext) -> bool:
+    """Stop a one-off ChromeDriver without waiting for its graceful shutdown endpoint."""
+    if utils.get_current_platform() == "nt":
+        return False
+
+    raw_driver = getattr(driver, "__dict__", {}).get("_driver", driver)
+    process = getattr(getattr(raw_driver, "service", None), "process", None)
+    if process is None:
+        return False
+
+    try:
+        if process.poll() is not None:
+            return False
+        process.terminate()
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        logger.debug("Terminated ChromeDriver after a disposable request timed out")
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"Could not terminate ChromeDriver after request timeout: {e}")
+    return False
+
+
 def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
     max_timeout = req.maxTimeout if req.maxTimeout is not None else 60000
     timeout = int(max_timeout) / 1000
@@ -1149,6 +1175,11 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
         return cast(ChallengeResolutionT, challenge_result)
     except FunctionTimedOut:
         msg = f"Error solving the challenge. Timeout after {timeout} seconds."
+        # A wedged ChromeDriver can make Selenium's graceful shutdown spend
+        # another 10s in /shutdown. Kill only disposable drivers; sessions must
+        # stay usable after the worker deadline fires.
+        if session is None and driver is not None:
+            _terminate_disposable_chromedriver(driver)
         _abort_pending_raw_post(driver)
         details = _failure_details(driver, req, method, session, req_stealth_mode)
         if details is not None:
@@ -1294,9 +1325,15 @@ def _get_turnstile_token(driver: BrowserContext, tabs: int) -> str | None:
         logger.info("Turnstile token already present before the first click, returning it")
         return current_value
     for attempt in range(30):
-        cloudflare_svc = SERVICE_MANAGER.get_service("cloudflare")
-        if isinstance(cloudflare_svc, CloudflareService):
-            cloudflare_svc._click_verify(driver, num_tabs=tabs)
+        # Cloudflare can add the checkbox only after its automatic checks. The
+        # direct CDP click waits for the real control and avoids moving focus
+        # through the widget links before it exists.
+        if click_turnstile(driver):
+            time.sleep(_random_delay(1.0, 2.0))
+        else:
+            cloudflare_svc = SERVICE_MANAGER.get_service("cloudflare")
+            if isinstance(cloudflare_svc, CloudflareService):
+                cloudflare_svc._click_verify(driver, num_tabs=tabs)
         turnstile_token = token_input.get_attribute("value")
         if turnstile_token and turnstile_token != current_value:
             logger.info("Turnstile token obtained")
@@ -1580,9 +1617,17 @@ def _execute_actions(driver: BrowserContext, actions: list) -> list[Any | None]:
                     _s = el.size
                     _max_dx = max(4, _s.get("width", 30) // 4)
                     _max_dy = max(4, _s.get("height", 16) // 4)
-                    _dx = random.uniform(2, _max_dx) * random.choice([-1, 1])  # nosec B311
-                    _dy = random.uniform(-_max_dy, _max_dy)  # nosec B311
-                    driver.action_chain().move_to_element_with_offset(el, int(_dx), int(_dy)).pause(_random_delay(0.05, 0.15)).click().perform()
+                    _dx = int(random.uniform(2, _max_dx) * random.choice([-1, 1]))  # nosec B311
+                    _dy = int(random.uniform(-_max_dy, _max_dy))  # nosec B311
+                    click_point = None
+                    try:
+                        rect = driver.execute_script(utils._ELEMENT_RECT_SCRIPT, el)
+                        click_point = (rect["x"] + rect["width"] / 2.0 + _dx, rect["y"] + rect["height"] / 2.0 + _dy)
+                    except Exception as measure_error:  # noqa: BLE001
+                        logger.debug("Action click: pointer position measurement failed: %s", measure_error)
+                    driver.action_chain().move_to_element_with_offset(el, _dx, _dy).pause(_random_delay(0.05, 0.15)).click().perform()
+                    if click_point is not None:
+                        driver._flaresolverr_mouse_pos = click_point  # pyright: ignore[reportAttributeAccessIssue]
                 except Exception:  # noqa: BLE001
                     try:
                         alert_text = driver.get_alert_text()

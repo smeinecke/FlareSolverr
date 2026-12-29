@@ -97,10 +97,10 @@ After challenge resolution:
 
 ### Turnstile Support
 
-For Turnstile captchas requiring Tab key navigation:
+For Turnstile captchas requiring interaction:
 
-- Set `tabs_till_verify` parameter (number of Tab presses needed)
-- The solver presses Tab X times to focus the turnstile
+- Set `tabs_till_verify` parameter (keyboard fallback Tab count; a locatable checkbox is clicked directly)
+- The solver clicks the checkbox directly when possible, otherwise presses Tab X times to focus it
 - Extracts the `cf-turnstile-response` token
 - Returns token in the `turnstile_token` response field
 
