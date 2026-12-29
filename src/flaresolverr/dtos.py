@@ -76,14 +76,14 @@ class V1RequestBase:
     selector: str | None = None  # Element selector for click/wait actions
     # Optional resource blocking flag (blocks images, CSS, and fonts)
     disableMedia: bool | None = None
-    # Optional when you've got a turnstile captcha that needs to be clicked after X number of Tab presses
+    # Optional fallback Tab count for Turnstile; the checkbox is clicked directly when it can be located
     tabs_till_verify: int | None = None
     # Optional "click" to solve an embedded turnstile captcha by clicking its checkbox with the mouse
     turnstile: str | None = None
     # Optional list of browser actions to perform after the page loads (before capturing the result).
     # Supported action types:
     #   {"type": "fill",           "selector": "//input[@id='id']", "value": "text"} - clear and type into a field
-    #   {"type": "click",          "selector": "//button", "humanLike": false} - click; set humanLike=true for bezier-curve mouse movement
+    #   {"type": "click",          "selector": "//button", "humanLike": false} - click; set humanLike=true for timed human-like mouse movement
     #   {"type": "wait_for",       "selector": "//div[@id='result']"}    - wait until selector is visible
     #   {"type": "wait",           "seconds": 2}                         - sleep N seconds
     #   {"type": "eval",           "script": "return document.title"}      - execute JS and capture result
