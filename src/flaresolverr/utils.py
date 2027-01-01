@@ -726,11 +726,12 @@ def _custom_chromium_launch_args(
         # normalized UA for *all* browsing contexts (main, workers, shared
         # workers) so UA stays coherent — at the cost of suppressing
         # high-entropy UA client hints (GetUserAgentMetadata early-return).
-        full_version = get_chrome_full_version()
-        if not full_version:
-            full_version = f"{get_chrome_major_version()}.0.0.0"
+        # Real Chrome sends the reduced major-only version (X.0.0.0) in the UA
+        # product token since M101; the full build version is only exposed via
+        # high-entropy client hints, never in navigator.userAgent or the wire UA.
+        major_version = get_chrome_major_version() or "130"
         machine = platform.machine()
-        user_agent = f"Mozilla/5.0 (X11; Linux {machine}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{full_version} Safari/537.36"
+        user_agent = f"Mozilla/5.0 (X11; Linux {machine}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major_version}.0.0.0 Safari/537.36"
         args.append(f"--user-agent={user_agent}")
     # Native accept-language for HTTP headers; navigator.languages is still
     # handled by --stealth-navigator-languages at the binary level.
@@ -1162,14 +1163,6 @@ def _maybe_normalize_user_agent(driver: WebDriver, effective_stealth_mode: str) 
 
         normalized_ua = sanitize_user_agent(default_ua)
         ua_changed = normalized_ua != default_ua
-
-        # Replace reduced version (e.g. Chrome/148.0.0.0) with the full binary version
-        full_version = get_chrome_full_version()
-        if full_version:
-            reduced_pattern = re.compile(r"Chrome/(\d+)\.0\.0\.0")
-            if reduced_pattern.search(normalized_ua):
-                normalized_ua = reduced_pattern.sub(f"Chrome/{full_version}", normalized_ua)
-                ua_changed = True
 
         if ua_changed or effective_stealth_mode != STEALTH_MODE_OFF:
             apply_user_agent_override(driver, normalized_ua, get_config_accept_language())
@@ -2354,10 +2347,10 @@ def get_user_agent(driver=None) -> str:
         raw_ua = _fetch_user_agent(driver)
         # Fix for Chrome 117 | https://github.com/FlareSolverr/FlareSolverr/issues/910
         USER_AGENT = re.sub("HEADLESS", "", raw_ua, flags=re.IGNORECASE)
-        # Replace reduced version (e.g. Chrome/148.0.0.0) with the full binary version
-        full_version = get_chrome_full_version()
-        if full_version:
-            USER_AGENT = re.sub(r"Chrome/(\d+)\.0\.0\.0", f"Chrome/{full_version}", USER_AGENT)
+        # Keep the reduced major-only version (X.0.0.0) the browser sends:
+        # real Chrome has frozen the UA product token since M101, so
+        # re-expanding it to the full build version would create a wire-level
+        # signal no real Chrome exposes.
         assert USER_AGENT is not None
         return USER_AGENT
     except Exception as e:  # noqa: BLE001

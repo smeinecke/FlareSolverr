@@ -743,7 +743,9 @@ class TestChromeOptionsConsolidation:
             monkeypatch.delenv(var, raising=False)
         monkeypatch.setattr(utils, "_CUSTOM_CHROMIUM_MANIFEST", None)
         # Avoid spawning `chrome --version` for the --user-agent fallback path.
-        monkeypatch.setattr(utils, "get_chrome_full_version", lambda: "151.0.0.0")
+        # The full version is a realistic four-part build so tests can prove
+        # UA product tokens stay reduced (Chrome/X.0.0.0) like real Chrome.
+        monkeypatch.setattr(utils, "get_chrome_full_version", lambda: "151.0.8195.60")
         monkeypatch.setattr(utils, "get_chrome_major_version", lambda: "151")
 
     def _options(self, monkeypatch, stealth_mode="off", custom=False, patches=None):
@@ -790,6 +792,15 @@ class TestChromeOptionsConsolidation:
         assert "--stealth-native-ua" not in options.arguments
         # Legacy fallback keeps --user-agent for binaries without Patch 6b.
         assert [a for a in options.arguments if a.startswith("--user-agent=")]
+
+    def test_user_agent_fallback_uses_reduced_version(self, monkeypatch):
+        options = self._options(monkeypatch, stealth_mode="off", custom=True, patches=[])
+        ua_args = [a for a in options.arguments if a.startswith("--user-agent=")]
+        assert len(ua_args) == 1
+        # Real Chrome has sent Chrome/X.0.0.0 since M101; the full build
+        # version must never leak into the UA product token.
+        assert "Chrome/151.0.0.0" in ua_args[0]
+        assert "151.0.8195.60" not in ua_args[0]
 
     def test_extra_flags_added_once(self, monkeypatch):
         monkeypatch.setenv("CHROME_EXTRA_FLAGS", "--foo=1,--bar")
