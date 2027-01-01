@@ -22,7 +22,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.11",
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 dependencies = [
     "bottle==0.13.5",
     "certifi==2026.11.20",
@@ -50,12 +50,16 @@ test = [
 # Optional browser backends (DRIVER_BACKEND). seleniumbase is intentionally
 # not an extra: it pins selenium==4.49.0 which conflicts with our selenium
 # pin, so install it separately (it downgrades selenium in that env only).
-# camoufox upper bound excludes releases younger than a week.
+# Backend upper bounds are normally advanced after new releases have aged.
 playwright = [
     "playwright>=1.50",
 ]
 camoufox = [
+    # camoufox is the legacy wrapper around camoucat. The camoucat lower bound
+    # drops the vulnerable fpgen/orjson dependency chain. The release-age rule
+    # is intentionally waived because upstream orjson has no fixed release.
     "camoufox[geoip]>=0.5.11,<0.5.12",
+    "camoucat[geoip]>=0.5.13,<0.5.14",
 ]
 
 [dependency-groups]
