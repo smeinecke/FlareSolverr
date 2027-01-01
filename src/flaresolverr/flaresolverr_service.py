@@ -1189,6 +1189,53 @@ def _terminate_disposable_chromedriver(driver: WebDriver | BrowserContext) -> bo
     return False
 
 
+def _resolve_enabled_services(req: V1RequestBase, session: Any) -> tuple[list[str], bool]:
+    """Resolve the effective enabledServices list for a request and split off
+    the datadome pseudo-service. Returns (challenge_services, datadome_reporting)."""
+    enabled_services = req.enabledServices
+    if enabled_services is None and session is not None:
+        enabled_services = session.enabled_services
+    if enabled_services is None:
+        enabled_services = list(sessions.DEFAULT_ENABLED_SERVICES)
+    datadome_reporting = "datadome" in enabled_services
+    return [name for name in enabled_services if name != "datadome"], datadome_reporting
+
+
+def _teardown_after_challenge(driver, session, lock_acquired: bool, download_capture) -> None:
+    """Post-request browser cleanup: close the download capture, park the
+    session, release its lock, and destroy one-off drivers."""
+    # Give the worker a brief chance to restore the browser download
+    # override before parking/quitting can race that restoration. The
+    # per-driver capture lock remains the hard synchronization boundary if
+    # an expired worker needs longer.
+    if download_capture is not None:
+        download_capture.wait_closed(0.5)
+        download_capture.invalidate()
+    # Park the session on about:blank so the solved page stops consuming
+    # resources while idle. Done before releasing the lock so no other
+    # request can pick the session up mid-navigation.
+    if session is not None and driver is not None and utils.get_config_session_auto_park():
+        _park_session(driver, session.session_id)
+    # Release session lock only if this thread acquired it
+    if lock_acquired and session is not None:
+        session.lock.release()
+        logger.debug(f"session lock released (session_id={session.session_id})")
+    # Quit one-off webdriver instances created for non-session requests
+    if session is None and driver is not None:
+        try:
+            if utils.PLATFORM_VERSION == "nt":
+                driver.close()
+            driver.quit()
+            logger.debug("A used instance of webdriver has been destroyed")
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"Failed to quit webdriver: {e}")
+        if download_capture is not None:
+            download_capture.cleanup_after_driver_teardown()
+        # Clean up any leaked temp dirs (e.g. if get_webdriver failed
+        # after creating the proxy extension temp dir)
+        utils._cleanup_orphaned_temp_dirs()
+
+
 def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
     max_timeout = req.maxTimeout if req.maxTimeout is not None else 60000
     timeout = int(max_timeout) / 1000
@@ -1203,13 +1250,7 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
             driver = get_browser_context(session.driver)
         else:
             driver = _create_one_off_driver(req, req_stealth_mode)
-        enabled_services = req.enabledServices
-        if enabled_services is None and session is not None:
-            enabled_services = session.enabled_services
-        if enabled_services is None:
-            enabled_services = list(sessions.DEFAULT_ENABLED_SERVICES)
-        datadome_reporting = "datadome" in enabled_services
-        challenge_services = [name for name in enabled_services if name != "datadome"]
+        challenge_services, datadome_reporting = _resolve_enabled_services(req, session)
         if req.waitInSeconds and req.waitInSeconds > 0 and req.waitInSeconds >= timeout * 0.8:
             logger.warning(f"waitInSeconds ({req.waitInSeconds}s) is close to maxTimeout ({timeout}s); the request may time out before the wait completes.")
         operation_deadline = time.monotonic() + timeout
@@ -1246,36 +1287,7 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
             raise ChallengeError(msg, details=details) from e
         raise RuntimeError(msg) from e
     finally:
-        # Give the worker a brief chance to restore the browser download
-        # override before parking/quitting can race that restoration. The
-        # per-driver capture lock remains the hard synchronization boundary if
-        # an expired worker needs longer.
-        if download_capture is not None:
-            download_capture.wait_closed(0.5)
-            download_capture.invalidate()
-        # Park the session on about:blank so the solved page stops consuming
-        # resources while idle. Done before releasing the lock so no other
-        # request can pick the session up mid-navigation.
-        if session is not None and driver is not None and utils.get_config_session_auto_park():
-            _park_session(driver, session.session_id)
-        # Release session lock only if this thread acquired it
-        if lock_acquired and session is not None:
-            session.lock.release()
-            logger.debug(f"session lock released (session_id={session.session_id})")
-        # Quit one-off webdriver instances created for non-session requests
-        if session is None and driver is not None:
-            try:
-                if utils.PLATFORM_VERSION == "nt":
-                    driver.close()
-                driver.quit()
-                logger.debug("A used instance of webdriver has been destroyed")
-            except Exception as e:  # noqa: BLE001
-                logger.debug(f"Failed to quit webdriver: {e}")
-            if download_capture is not None:
-                download_capture.cleanup_after_driver_teardown()
-            # Clean up any leaked temp dirs (e.g. if get_webdriver failed
-            # after creating the proxy extension temp dir)
-            utils._cleanup_orphaned_temp_dirs()
+        _teardown_after_challenge(driver, session, lock_acquired, download_capture)
 
 
 def _park_session(driver: WebDriver | BrowserContext, session_id: str) -> None:

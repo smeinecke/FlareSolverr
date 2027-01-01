@@ -91,5 +91,5 @@ pyright:
 	pyright src/
 
 # Validate the code (format + check)
-validate: format check complexity bandit pyright vulture
+validate: format check complexity bandit pyright vulture xenon
 	@echo "Validation passed. Your code is ready to push."
