@@ -37,22 +37,61 @@ jobs:
           # the release may already exist with curated notes. action-gh-release
           # rewrites the body on update - feed the existing body back verbatim
           # instead of clobbering it with the raw changelog.
-          existing_body=$(gh release view "$GITHUB_REF_NAME" --json body --jq '.body' 2>/dev/null || true)
-          if [ -n "$existing_body" ]; then
-            echo "existing release body found - preserving it"
-            body="$existing_body"
-          else
-            body="$changelog"
+          # The lookup retries with backoff (API consistency right after publish
+          # is not guaranteed), keeps stderr visible, and distinguishes "no
+          # release yet" (use the changelog) from "release exists but unreadable"
+          # (omit the body input entirely so existing curated notes survive).
+          existing_body=""
+          have_body=false
+          release_missing=false
+          lookup_failed=false
+          for attempt in 1 2 3; do
+            if existing_body=$(gh release view "$GITHUB_REF_NAME" --json body --jq '.body' 2>&1); then
+              have_body=true
+              break
+            fi
+            if echo "$existing_body" | grep -qi "release not found"; then
+              release_missing=true
+              echo "no existing release for $GITHUB_REF_NAME - using changelog"
+              break
+            fi
+            echo "release lookup attempt $attempt failed: $existing_body"
+            existing_body=""
+            sleep 5
+          done
+          if [ "$have_body" = false ] && [ "$release_missing" = false ]; then
+            lookup_failed=true
           fi
 
+          if [ "$have_body" = true ] && [ -n "$existing_body" ]; then
+            echo "existing release body found - preserving it"
+            body="$existing_body"
+            omit_body=false
+          elif [ "$lookup_failed" = true ]; then
+            echo "::warning::release lookup failed after retries - omitting body so any existing curated notes survive"
+            body=""
+            omit_body=true
+          else
+            body="$changelog"
+            omit_body=false
+          fi
+
+          echo "omit_body=$omit_body" >> $GITHUB_OUTPUT
           echo "body<<EOF" >> $GITHUB_OUTPUT
           echo "$body" >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT
 
       - name: Create release
+        if: steps.github_changelog.outputs.omit_body != 'true'
         uses: softprops/action-gh-release@v3
         with:
           body: ${{ steps.github_changelog.outputs.body }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_PAT }}
+
+      - name: Create release (no body input - preserves unknown existing notes)
+        if: steps.github_changelog.outputs.omit_body == 'true'
+        uses: softprops/action-gh-release@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GH_PAT }}
 
