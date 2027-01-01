@@ -1889,6 +1889,11 @@ def _populate_response_content(
         challenge_res.response = raw_post["body"]
         if raw_headers:
             challenge_res.headers = raw_headers
+        if datadome_report is not None:
+            # Second pass with the post-navigation URL: the first pass in
+            # _build_challenge_result only knows the request URL, so the
+            # strict interstitial-stub host check misses cross-host redirects.
+            _record_datadome_match(req, challenge_res, datadome_report, raw_post["body"], raw_headers, challenge_res.url)
     else:
         logger.debug("_build_challenge_result: reading page_source")
         challenge_res.response = utils.retry_driver_read(lambda: driver.page_source)

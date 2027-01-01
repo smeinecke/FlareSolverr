@@ -150,6 +150,20 @@ class TestDataDomeResponseClassification:
         assert result.challenged is None
         assert report["matched"] is False
 
+    def test_raw_post_stub_matches_final_url_host_after_cross_host_redirect(self):
+        stub = DATADOME_STUB_HTML.replace("www.example.com", "b.example")
+        driver = ReportDriver(CLEAN_HTML, current_url="https://b.example/final")
+        driver._flaresolverr_raw_post_result = {
+            "status": 200,
+            "headers": "content-type: text/html\r\n",
+            "body": stub,
+        }
+        req = _request(cmd="request.post", postDataRaw="x=1", url="https://a.example/api")
+        report = {"matched": False}
+        result = _build_result(req, driver, report)
+        assert result.challenged is True
+        assert report["matched"] is True
+
     def test_return_only_cookies_classifies_without_response_body(self):
         driver = ReportDriver(DATADOME_STUB_HTML)
         req = _request(returnOnlyCookies=True)
