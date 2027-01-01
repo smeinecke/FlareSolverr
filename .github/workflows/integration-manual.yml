@@ -221,9 +221,11 @@ jobs:
 
       - name: Install Camoufox dependencies
         if: matrix.backend == 'camoufox'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          uv pip install --no-cache-dir 'camoufox[geoip]>=0.3'
-          uv run python -m camoufox fetch
+          uv sync --frozen --group dev --extra test --extra camoufox
+          uv run python -m camoucat fetch
 
       - name: Install SeleniumBase dependencies
         if: matrix.backend == 'seleniumbase'
@@ -301,9 +303,11 @@ jobs:
 
       - name: Install Camoufox dependencies
         if: matrix.backend == 'camoufox'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          uv pip install --no-cache-dir 'camoufox[geoip]>=0.3'
-          uv run python -m camoufox fetch
+          uv sync --frozen --group dev --extra test --extra camoufox
+          uv run python -m camoucat fetch
 
       - name: Install SeleniumBase dependencies
         if: matrix.backend == 'seleniumbase'

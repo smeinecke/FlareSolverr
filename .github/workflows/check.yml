@@ -240,19 +240,21 @@ jobs:
         id: camoufox-cache
         uses: actions/cache@v5
         with:
-          path: ~/.cache/camoufox
-          key: camoufox-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          path: ~/.cache/camoucat
+          key: camoucat-${{ runner.os }}-${{ hashFiles('uv.lock') }}
           restore-keys: |
-            camoufox-${{ runner.os }}-
+            camoucat-${{ runner.os }}-
 
       - name: Install Camoufox dependencies
         if: matrix.backend == 'camoufox'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          uv pip install --no-cache-dir 'camoufox[geoip]>=0.3'
-          # `camoufox fetch` hits the GitHub releases API unauthenticated and
-          # can die on shared-runner rate limits; skip it on a cache hit.
+          uv sync --frozen --group dev --extra test --extra camoufox
+          # Browser fetch is large and uses the GitHub releases API; skip it
+          # on a cache hit.
           if [ "${{ steps.camoufox-cache.outputs.cache-hit }}" != "true" ]; then
-            uv run python -m camoufox fetch
+            uv run python -m camoucat fetch
           fi
 
       - name: Install SeleniumBase dependencies
@@ -460,19 +462,21 @@ jobs:
         id: camoufox-cache
         uses: actions/cache@v5
         with:
-          path: ~/.cache/camoufox
-          key: camoufox-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          path: ~/.cache/camoucat
+          key: camoucat-${{ runner.os }}-${{ hashFiles('uv.lock') }}
           restore-keys: |
-            camoufox-${{ runner.os }}-
+            camoucat-${{ runner.os }}-
 
       - name: Install Camoufox dependencies
         if: matrix.backend == 'camoufox'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          uv pip install --no-cache-dir 'camoufox[geoip]>=0.3'
-          # `camoufox fetch` hits the GitHub releases API unauthenticated and
-          # can die on shared-runner rate limits; skip it on a cache hit.
+          uv sync --frozen --group dev --extra test --extra camoufox
+          # Browser fetch is large and uses the GitHub releases API; skip it
+          # on a cache hit.
           if [ "${{ steps.camoufox-cache.outputs.cache-hit }}" != "true" ]; then
-            uv run python -m camoufox fetch
+            uv run python -m camoucat fetch
           fi
 
       - name: Install SeleniumBase dependencies
