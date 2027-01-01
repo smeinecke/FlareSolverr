@@ -37,6 +37,7 @@ from flaresolverr.dtos import (
 )
 from flaresolverr.services import SERVICE_MANAGER
 from flaresolverr.services.cloudflare import CloudflareService
+from flaresolverr.services.datadome import looks_like_datadome_response
 from flaresolverr.sessions import SessionLimitExceededError, SessionNotFoundError, SessionsStorage
 from flaresolverr.turnstile_click import click_turnstile, get_turnstile_response, reset_turnstile, wait_for_turnstile
 from flaresolverr.utils import _human_like_click, _random_delay
@@ -1207,12 +1208,16 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
             enabled_services = session.enabled_services
         if enabled_services is None:
             enabled_services = list(sessions.DEFAULT_ENABLED_SERVICES)
+        datadome_reporting = "datadome" in enabled_services
+        challenge_services = [name for name in enabled_services if name != "datadome"]
         if req.waitInSeconds and req.waitInSeconds > 0 and req.waitInSeconds >= timeout * 0.8:
             logger.warning(f"waitInSeconds ({req.waitInSeconds}s) is close to maxTimeout ({timeout}s); the request may time out before the wait completes.")
         operation_deadline = time.monotonic() + timeout
         if req.download and not req.returnOnlyCookies:
             download_capture = BrowserDownloadCapture(driver)
-        challenge_result = func_timeout(timeout, _evil_logic, (req, driver, method, enabled_services, download_capture, operation_deadline))
+        challenge_result = func_timeout(
+            timeout, _evil_logic, (req, driver, method, challenge_services, download_capture, operation_deadline, datadome_reporting)
+        )
         if session is not None:
             session.request_count += 1
             session.touch()
@@ -1821,6 +1826,28 @@ def _run_request_actions_and_collect_download(
     return download_capture.collect(operation_deadline)
 
 
+def _record_datadome_match(
+    req: V1RequestBase,
+    challenge_res: ChallengeResolutionResultT,
+    report_state: dict[str, bool],
+    body: Any,
+    headers: dict[str, Any] | None,
+    final_url: str | None,
+) -> None:
+    """Mark an opted-in response when it carries explicit DataDome evidence."""
+    if report_state.get("matched"):
+        return
+    content_type = utils._header_lookup(headers or {}, "content-type")
+    if looks_like_datadome_response(
+        body,
+        content_type=str(content_type) if content_type is not None else None,
+        request_url=req.url,
+        final_url=final_url,
+    ):
+        report_state["matched"] = True
+        challenge_res.challenged = True
+
+
 def _populate_response_content(
     req: V1RequestBase,
     driver: BrowserContext,
@@ -1829,9 +1856,16 @@ def _populate_response_content(
     raw_post: dict[str, Any] | None,
     raw_headers: dict[str, str],
     captured_download: CapturedDownload | None,
+    datadome_report: dict[str, bool] | None = None,
 ) -> None:
     """Populate response body, binary flag and content-specific headers."""
     if req.returnOnlyCookies:
+        if datadome_report is not None:
+            if isinstance(raw_post, dict):
+                _record_datadome_match(req, challenge_res, datadome_report, raw_post.get("body"), raw_headers, challenge_res.url)
+            else:
+                body = _safe_driver_call(lambda: driver.page_source, "")
+                _record_datadome_match(req, challenge_res, datadome_report, body, doc_headers, challenge_res.url)
         return
     challenge_res.headers = dict(doc_headers)
 
@@ -1846,6 +1880,8 @@ def _populate_response_content(
             challenge_res.isBinary = is_binary
             if download_headers:
                 challenge_res.headers = download_headers
+            if datadome_report is not None and not is_binary:
+                _record_datadome_match(req, challenge_res, datadome_report, challenge_res.response, challenge_res.headers, challenge_res.url)
     elif isinstance(raw_post, dict) and raw_post.get("body") is not None:
         # An empty string body is legitimate (e.g. 204) - `is not None`
         # keeps it instead of falling back to page_source.
@@ -1858,6 +1894,8 @@ def _populate_response_content(
         challenge_res.response = utils.retry_driver_read(lambda: driver.page_source)
         content_type = utils._header_lookup(doc_headers, "content-type")
         challenge_res.response = utils.unwrap_response(driver, challenge_res.response, str(content_type) if content_type is not None else None)
+        if datadome_report is not None:
+            _record_datadome_match(req, challenge_res, datadome_report, challenge_res.response, doc_headers, challenge_res.url)
 
     if not challenge_res.challenged and _looks_like_challenge_html(challenge_res.response):
         logger.warning("Document body is a WAF challenge page, not the application response.")
@@ -1871,6 +1909,7 @@ def _build_challenge_result(
     doc_evidence: dict[str, Any] | None = None,
     download_capture: BrowserDownloadCapture | None = None,
     operation_deadline: float | None = None,
+    datadome_report: dict[str, bool] | None = None,
 ) -> ChallengeResolutionResultT:
     challenge_res = ChallengeResolutionResultT({})
     challenge_res.turnstile_token = turnstile_token
@@ -1897,6 +1936,8 @@ def _build_challenge_result(
         if _is_challenge_response(raw_headers) or _looks_like_challenge_html(raw_body):
             logger.warning("Raw POST response is a WAF challenge, not the application response.")
             challenge_res.challenged = True
+        if datadome_report is not None:
+            _record_datadome_match(req, challenge_res, datadome_report, raw_body, raw_headers, None)
 
     captured_download = _run_request_actions_and_collect_download(req, driver, challenge_res, download_capture, operation_deadline)
 
@@ -1928,7 +1969,7 @@ def _build_challenge_result(
         # established origin context.
         challenge_res.status = raw_post["status"]
 
-    _populate_response_content(req, driver, challenge_res, doc_headers, raw_post, raw_headers, captured_download)
+    _populate_response_content(req, driver, challenge_res, doc_headers, raw_post, raw_headers, captured_download, datadome_report)
 
     # Get cookies after waiting to ensure all challenge cookies are captured
     logger.debug("_build_challenge_result: reading cookies")
@@ -2081,6 +2122,7 @@ def _evil_logic(
     enabled_services: list[str],
     download_capture: BrowserDownloadCapture | None = None,
     operation_deadline: float | None = None,
+    datadome_reporting: bool = False,
 ) -> ChallengeResolutionT:
     if req.url is None:
         raise RuntimeError("Request parameter 'url' is mandatory in request commands.")
@@ -2121,6 +2163,7 @@ def _evil_logic(
         _raise_if_navigation_error(driver)
         _raise_if_access_denied(driver, page_title)
         detected_service = SERVICE_MANAGER.detect(driver, enabled_services)
+        outcome_message = ""
         if detected_service is not None:
             driver._flaresolverr_detected_service = detected_service  # pyright: ignore[reportAttributeAccessIssue]
             effective_solver = req.captchaSolver if req.captchaSolver is not None else get_config_captcha_solver()
@@ -2154,30 +2197,40 @@ def _evil_logic(
                 utils.wait_for_page_stable(driver)
                 detected_service = SERVICE_MANAGER.detect(driver, enabled_services)
 
-            logger.info("Challenge solved!")
-            res.message = "Challenge solved!"
+            outcome_message = "Challenge solved!"
+            if not datadome_reporting:
+                logger.info(outcome_message)
+                res.message = outcome_message
             logger.debug("_evil_logic: waiting for post-challenge page to stabilize")
             utils.wait_for_page_stable(driver)
         elif turnstile_token or (req.turnstile == "click" and driver.current_url != req.url):
             # the site may consume the token and navigate away before it can be read
-            logger.info("Turnstile solved!")
-            res.message = "Turnstile solved!"
+            outcome_message = "Turnstile solved!"
+            if not datadome_reporting:
+                logger.info(outcome_message)
+                res.message = outcome_message
         else:
-            logger.info("Challenge not detected!")
-            res.message = "Challenge not detected!"
+            outcome_message = "Challenge not detected!"
+            if not datadome_reporting:
+                logger.info(outcome_message)
+                res.message = outcome_message
 
         _apply_js_injection(req, driver, "document_idle")
         logger.debug("_evil_logic: building challenge result")
-        if download_capture is None and operation_deadline is None:
-            res.result = _build_challenge_result(req, driver, turnstile_token)
-        else:
-            res.result = _build_challenge_result(
-                req,
-                driver,
-                turnstile_token,
-                download_capture=download_capture,
-                operation_deadline=operation_deadline,
-            )
+        datadome_report = {"matched": False} if datadome_reporting else None
+        build_kwargs: dict[str, Any] = {}
+        if download_capture is not None:
+            build_kwargs["download_capture"] = download_capture
+        if operation_deadline is not None:
+            build_kwargs["operation_deadline"] = operation_deadline
+        if datadome_report is not None:
+            build_kwargs["datadome_report"] = datadome_report
+        res.result = _build_challenge_result(req, driver, turnstile_token, **build_kwargs)
+        if datadome_reporting:
+            if datadome_report is not None and datadome_report["matched"]:
+                outcome_message = "Challenge detected."
+            logger.info(outcome_message)
+            res.message = outcome_message
         logger.debug("_evil_logic: challenge result built successfully")
         return res
     finally:

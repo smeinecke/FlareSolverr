@@ -82,6 +82,8 @@ For troubleshooting challenging requests, `request.get` and `request.post` suppo
 
 Both options are disabled by default and only add data to the response when requested.
 
+`enabledServices` may also include the reporting-only `datadome` option on `request.get`, `request.post`, or `sessions.create`. It does not solve DataDome challenges; it marks recognizable challenge or denial documents as `solution.challenged: true` and returns `Challenge detected.` while preserving the returned status and body. The list replaces the defaults, so include the normal solver services explicitly when they are still wanted.
+
 ## Monitoring
 
 The `GET /health` endpoint returns the service status along with runtime metrics (session counts, active parallel requests, configured limits, and current config). Add `?details=true` to also see in-flight requests and open session metadata. This is useful for load-balancer health checks and operational monitoring.

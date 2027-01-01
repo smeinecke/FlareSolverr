@@ -237,7 +237,7 @@ This also speeds up the requests since it won't have to launch a new browser ins
 | stealthMode | Optional enum override: `"off"`, `"standard"`, `"csp-safe"`. Preferred over `stealth` for explicit behavior. |
 | userAgent | Optional. Custom browser user agent for the session. |
 | acceptLanguage | Optional. Overrides the global `ACCEPT_LANGUAGE` for this session. Example: `"acceptLanguage": "de-DE,de"`. |
-| enabledServices | Optional. List of challenge services to enable for this session. Default: `["cloudflare", "ddos_guard", "powblock", "fcaptcha", "privatecaptcha", "altcha", "careerjet"]`. All detected challenges are solved in sequence, not just the first: detection re-runs after each solve, so embedded widgets behind an interstitial gate (e.g. an FCaptcha checkbox on a page that first shows a Cloudflare challenge) are handled in one request. |
+| enabledServices | Optional. List of challenge services to enable for this session. Default: `["cloudflare", "ddos_guard", "powblock", "fcaptcha", "privatecaptcha", "altcha", "careerjet"]`. All detected challenges are solved in sequence, not just the first: detection re-runs after each solve, so embedded widgets behind an interstitial gate (e.g. an FCaptcha checkbox on a page that first shows a Cloudflare challenge) are handled in one request. `datadome` is also accepted as a reporting-only option; it is not a solver and is not enabled by default. |
 | sessionMaxRuntime | Optional. Per-session maximum lifetime in seconds. |
 | sessionIdleTimeout | Optional. Per-session idle timeout in seconds. |
 
@@ -473,7 +473,7 @@ By default the same-origin restriction is also enforced **through redirects**: t
 | stealthMode | Optional enum: `"off"`, `"standard"`, `"csp-safe"`. |
 | userAgent | Optional. Custom browser user agent override. |
 | acceptLanguage | Optional. Overrides `Accept-Language` for this request. |
-| enabledServices | Optional. Overrides challenge services for this request. |
+| enabledServices | Optional. Replaces challenge services for this request. `datadome` enables reporting-only DataDome response detection; include real solver names explicitly when they are still wanted. |
 | scriptInject | Optional. Declarative JS injection. See [JavaScript Injection](#javascript-injection). |
 
 > **Warning**
@@ -489,9 +489,38 @@ This works like `request.get`, with the addition of the `postData` / `postDataRa
 | postDataRaw | Optional (unless `postData` is omitted). Raw body sent without form encoding. Supports JSON, XML, or any custom payload. |
 | postDataContentType | Optional. Content-Type header for `postDataRaw` (default: `application/x-www-form-urlencoded`). |
 | headers | Optional. Same format as `request.get`. |
+| enabledServices | Optional. Same replacement semantics as `request.get`, including the reporting-only `datadome` option. |
 
 > **Note**
 > Only one of `postData` or `postDataRaw` can be used in a single request, not both.
+
+### Challenge response reporting
+
+`enabledServices` is a replacement list. Including `datadome` opts `request.get` and `request.post` into passive DataDome response reporting; it does not solve the challenge and does not enable the default services unless they are also listed.
+
+```json
+{
+  "cmd": "request.get",
+  "url": "https://example.com/",
+  "enabledServices": ["datadome", "cloudflare", "ddos_guard", "powblock", "fcaptcha", "privatecaptcha", "altcha", "careerjet"]
+}
+```
+
+When the returned HTML carries an explicit DataDome response marker - the response-page attribute, a `*.captcha-delivery.com` iframe/form target, or the strict interstitial stub - the normal `status: "ok"` envelope is preserved, `solution.challenged` is `true`, and `message` is `Challenge detected.` The real upstream `solution.status` remains as reported (it can also be `null` on backends without document-response evidence), and a challenge response can still have HTTP 200.
+
+```json
+{
+  "status": "ok",
+  "message": "Challenge detected.",
+  "solution": {
+    "status": 200,
+    "challenged": true,
+    "response": "<html>...</html>"
+  }
+}
+```
+
+If no explicit marker is found, the existing `challenged` behavior is unchanged and its absence does not prove that the upstream request succeeded. `sessions.fetch` is not affected by `enabledServices`.
 
 > **Session Proxy Reuse**
 > You can reuse a session and switch proxies on the fly. This is useful for proxy pools where you want to keep a warm pool of browser instances and rotate proxies per request:
