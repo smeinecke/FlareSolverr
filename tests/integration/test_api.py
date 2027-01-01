@@ -159,7 +159,11 @@ class TestFlareSolverr(unittest.TestCase):
     @classmethod
     def _assert_request_routed_through_proxy(cls, container: str, line_count: int, hostname: str) -> None:
         """Assert that a request to hostname was routed through the given proxy container."""
-        for _ in range(10):
+        # tinyproxy emits CONNECT log lines when the tunnel closes, not when it
+        # opens - Chrome holds HTTPS tunnels alive for a variable time after the
+        # page load completes, so on a slow runner the log line can lag the API
+        # response by seconds. Poll for up to 20s instead of 5s.
+        for _ in range(40):
             logs = cls._get_docker_logs_after(container, line_count)
             if hostname in logs:
                 return

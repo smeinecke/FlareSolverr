@@ -30,6 +30,7 @@ import http.server
 import os
 import sys
 import threading
+import time
 import unittest
 
 import pytest
@@ -112,7 +113,22 @@ class TestWebGLAvailability(unittest.TestCase):
         driver = utils.get_webdriver()
         try:
             driver.get(f"http://127.0.0.1:{self.port}/")
+            # GPU-process initialization is asynchronous: on loaded CI runners a
+            # probe fired immediately after navigation can race it and see null
+            # contexts even though the stack is healthy (WebGPU resolving while
+            # WebGL is null is the signature - the GPU process is alive, just
+            # not finished initializing the GL path). A genuinely missing
+            # capability (the regression this test guards, e.g. a dropped
+            # --enable-unsafe-swiftshader) never recovers, so re-probing for a
+            # few seconds absorbs the init race without weakening the guard.
             probe = driver.execute_script(PROBE_JS)
+            deadline = time.time() + 15
+            while (
+                not (probe["webgl1"]["present"] and probe["webgl2"]["present"])
+                and time.time() < deadline
+            ):
+                time.sleep(1)
+                probe = driver.execute_script(PROBE_JS)
             gpu = driver.execute_async_script(WEBGPU_PROBE_JS)
         finally:
             driver.quit()
