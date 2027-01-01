@@ -315,6 +315,7 @@ if __name__ == "__main__":
         destroyed = flaresolverr_service.SESSIONS_STORAGE.destroy_all()
         if destroyed:
             logger.info(f"Destroyed {len(destroyed)} session(s) during shutdown.")
+        utils.stop_xvfb_display()
         logger.info("Shutdown complete.")
         sys.exit(0)
 

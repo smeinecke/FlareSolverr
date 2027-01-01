@@ -519,7 +519,7 @@ def test_get_webdriver_cleans_proxy_ext_dir_on_failure(monkeypatch) -> None:
     monkeypatch.setattr(utils, "_build_stealth_extension_dir", lambda: (ext_dir, "extid"))
     monkeypatch.setattr(utils, "get_chrome_exe_path", lambda: "/fake/chrome")
     monkeypatch.setattr(utils, "_is_custom_chromium", lambda: True)
-    monkeypatch.setattr(utils, "_configure_headless", lambda: False)
+    monkeypatch.setattr(utils, "_configure_headless", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(utils, "_find_free_port", lambda: 9999)
     monkeypatch.setattr(utils, "_resolve_driver_paths", lambda: (None, None))
     import subprocess
@@ -796,6 +796,28 @@ class TestChromeOptionsConsolidation:
         options = self._options(monkeypatch)
         assert options.arguments.count("--foo=1") == 1
         assert "--bar" in options.arguments
+
+    def test_extra_flags_whitespace_form_preserves_comma_values(self, monkeypatch):
+        monkeypatch.setenv("CHROME_EXTRA_FLAGS", "--enable-features=Vulkan,DefaultANGLEVulkan --use-angle=vulkan")
+        options = self._options(monkeypatch)
+        assert "--enable-features=Vulkan,DefaultANGLEVulkan" in options.arguments
+        assert "--use-angle=vulkan" in options.arguments
+
+    def test_extra_flags_comma_values_do_not_need_whitespace(self, monkeypatch):
+        monkeypatch.setenv("CHROME_EXTRA_FLAGS", "--enable-features=Vulkan,DefaultANGLEVulkan,--use-angle=vulkan")
+        options = self._options(monkeypatch)
+        assert "--enable-features=Vulkan,DefaultANGLEVulkan" in options.arguments
+        assert "--use-angle=vulkan" in options.arguments
+
+    def test_extra_flags_comma_delimiter_allows_space_before_next_switch(self, monkeypatch):
+        monkeypatch.setenv("CHROME_EXTRA_FLAGS", "--foo=1, --bar")
+
+        assert utils.get_config_chrome_extra_flags() == ["--foo=1", "--bar"]
+
+    def test_extra_flags_quoted_comma_before_switch_remains_value(self, monkeypatch):
+        monkeypatch.setenv("CHROME_EXTRA_FLAGS", "--js-flags='--foo,--bar' --use-angle=vulkan")
+
+        assert utils.get_config_chrome_extra_flags() == ["--js-flags=--foo,--bar", "--use-angle=vulkan"]
 
     def test_no_zygote_default(self, monkeypatch):
         options = self._options(monkeypatch)
@@ -1157,6 +1179,15 @@ def test_build_chrome_env_keeps_library_path_when_not_frozen(monkeypatch):
     assert env["LD_LIBRARY_PATH"] == "/tmp/custom-library-path"
 
 
+def test_build_chrome_env_removes_chrome_extra_flags(monkeypatch):
+    """Chrome must not append the raw comma-separated variable a second time."""
+    monkeypatch.setenv("CHROME_EXTRA_FLAGS", "--foo=1,--bar")
+
+    env = utils._build_chrome_env()
+
+    assert "CHROME_EXTRA_FLAGS" not in env
+
+
 def test_get_chrome_complete_version_uses_sanitized_environment(monkeypatch):
     """The version probe must use the same clean environment as browser startup."""
     calls = []
@@ -1194,7 +1225,7 @@ def test_get_webdriver_stock_backend_passes_browser_env(monkeypatch):
 
     monkeypatch.setattr(utils, "_is_custom_chromium", lambda: False)
     monkeypatch.setattr(utils, "_build_chrome_options", lambda *_args, **_kwargs: options)
-    monkeypatch.setattr(utils, "_configure_headless", lambda: False)
+    monkeypatch.setattr(utils, "_configure_headless", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(utils, "_resolve_driver_paths", lambda: ("/fake/chromedriver", 148))
     monkeypatch.setattr(utils, "get_chrome_exe_path", lambda: "/fake/chrome")
     monkeypatch.setattr(utils, "_build_chrome_env", lambda: {"LD_LIBRARY_PATH": "/clean"})
@@ -1231,7 +1262,7 @@ def test_get_webdriver_custom_backend_passes_env_to_chromedriver_service(monkeyp
 
     monkeypatch.setattr(utils, "_is_custom_chromium", lambda: True)
     monkeypatch.setattr(utils, "_build_chrome_options", lambda *_args, **_kwargs: options)
-    monkeypatch.setattr(utils, "_configure_headless", lambda: False)
+    monkeypatch.setattr(utils, "_configure_headless", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(utils, "_resolve_driver_paths", lambda: ("/fake/chromedriver", 148))
     monkeypatch.setattr(utils, "get_chrome_exe_path", lambda: "/fake/chrome")
     monkeypatch.setattr(utils, "_find_free_port", lambda: 9999)
@@ -1461,7 +1492,7 @@ def test_configure_headless_skips_xvfb_for_custom_chromium(monkeypatch):
     monkeypatch.setattr(utils.os, "name", "posix")
     monkeypatch.setenv("HEADLESS", "true")
     monkeypatch.setattr(utils, "_is_custom_chromium", lambda: True)
-    monkeypatch.setattr(utils, "start_xvfb_display", lambda: calls.append("xvfb"))
+    monkeypatch.setattr(utils, "start_xvfb_display", lambda *_args, **_kwargs: calls.append("xvfb"))
     assert utils._configure_headless() is False
     assert calls == []
 
@@ -1469,9 +1500,11 @@ def test_configure_headless_skips_xvfb_for_custom_chromium(monkeypatch):
 def test_configure_headless_starts_xvfb_for_uc_path(monkeypatch):
     calls = []
     monkeypatch.setattr(utils.os, "name", "posix")
+    monkeypatch.setattr(utils.sys, "platform", "linux")
     monkeypatch.setenv("HEADLESS", "true")
+    monkeypatch.delenv("CHROME_HEADFUL_XVFB", raising=False)
     monkeypatch.setattr(utils, "_is_custom_chromium", lambda: False)
-    monkeypatch.setattr(utils, "start_xvfb_display", lambda: calls.append("xvfb"))
+    monkeypatch.setattr(utils, "start_xvfb_display", lambda *_args, **_kwargs: calls.append("xvfb"))
     assert utils._configure_headless() is False
     assert calls == ["xvfb"]
 
@@ -1502,7 +1535,7 @@ def test_configure_headless_windows_never_starts_xvfb(monkeypatch):
     calls = []
     monkeypatch.setattr(utils.os, "name", "nt")
     monkeypatch.setenv("HEADLESS", "true")
-    monkeypatch.setattr(utils, "start_xvfb_display", lambda: calls.append("xvfb"))
+    monkeypatch.setattr(utils, "start_xvfb_display", lambda *_args, **_kwargs: calls.append("xvfb"))
     utils._configure_headless()
     assert calls == []
 
@@ -1511,6 +1544,188 @@ def test_configure_headless_headed_never_starts_xvfb(monkeypatch):
     calls = []
     monkeypatch.setattr(utils.os, "name", "posix")
     monkeypatch.setenv("HEADLESS", "false")
-    monkeypatch.setattr(utils, "start_xvfb_display", lambda: calls.append("xvfb"))
+    monkeypatch.setattr(utils, "start_xvfb_display", lambda *_args, **_kwargs: calls.append("xvfb"))
     assert utils._configure_headless() is False
     assert calls == []
+
+
+class _FakeChromeOptions:
+    def __init__(self):
+        self.arguments = []
+        self.binary_location = ""
+
+    def add_argument(self, argument):
+        self.arguments.append(argument)
+
+    def set_capability(self, *_args):
+        pass
+
+
+def _run_stock_get_webdriver(monkeypatch, configure_options=None):
+    captured = {}
+    options = _FakeChromeOptions()
+    if configure_options:
+        configure_options(options)
+    driver = MagicMock()
+
+    def fake_uc_chrome(**kwargs):
+        captured.update(kwargs)
+        return driver
+
+    monkeypatch.setattr(utils.os, "name", "posix")
+    monkeypatch.setattr(utils.sys, "platform", "linux")
+    monkeypatch.setenv("HEADLESS", "true")
+    monkeypatch.setattr(utils, "_is_custom_chromium", lambda: False)
+    monkeypatch.setattr(utils, "_build_chrome_options", lambda *_args, **_kwargs: options)
+    monkeypatch.setattr(utils, "_configure_headless", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(utils, "_resolve_driver_paths", lambda: ("/fake/chromedriver", 148))
+    monkeypatch.setattr(utils, "get_chrome_exe_path", lambda: "/fake/chrome")
+    monkeypatch.setattr(utils, "_build_chrome_env", lambda: {})
+    monkeypatch.setattr(utils.uc, "Chrome", fake_uc_chrome)
+    monkeypatch.setattr(utils, "_maybe_normalize_user_agent", lambda *_args: None)
+    monkeypatch.setattr(utils, "_maybe_apply_stealth", lambda *_args: None)
+
+    assert utils.get_webdriver() is driver
+    return captured, options
+
+
+def test_stock_linux_headless_uses_headful_xvfb_by_default(monkeypatch):
+    monkeypatch.delenv("CHROME_HEADFUL_XVFB", raising=False)
+
+    captured, options = _run_stock_get_webdriver(monkeypatch)
+
+    assert captured["headless"] is False
+    assert "--ozone-platform=x11" in options.arguments
+
+
+def test_stock_linux_headful_xvfb_opt_out_restores_headless(monkeypatch):
+    monkeypatch.setenv("CHROME_HEADFUL_XVFB", "false")
+
+    captured, options = _run_stock_get_webdriver(monkeypatch)
+
+    assert captured["headless"] is True
+    assert "--ozone-platform=x11" not in options.arguments
+
+
+def test_stock_linux_headful_xvfb_does_not_override_explicit_ozone_platform(monkeypatch):
+    monkeypatch.delenv("CHROME_HEADFUL_XVFB", raising=False)
+
+    captured, options = _run_stock_get_webdriver(monkeypatch, lambda opts: opts.add_argument("--ozone-platform=headless"))
+
+    assert captured["headless"] is False
+    assert options.arguments == ["--ozone-platform=headless"]
+
+
+def test_use_headful_xvfb_platform_and_browser_matrix(monkeypatch):
+    monkeypatch.setenv("HEADLESS", "true")
+    monkeypatch.delenv("CHROME_HEADFUL_XVFB", raising=False)
+    monkeypatch.setattr(utils.os, "name", "posix")
+
+    monkeypatch.setattr(utils.sys, "platform", "linux")
+    assert utils._use_headful_xvfb(custom_chromium=False) is True
+    assert utils._use_headful_xvfb(custom_chromium=True) is False
+
+    monkeypatch.setattr(utils.sys, "platform", "freebsd14")
+    assert utils._use_headful_xvfb(custom_chromium=False) is True
+
+    monkeypatch.setattr(utils.sys, "platform", "darwin")
+    assert utils._use_headful_xvfb(custom_chromium=False) is False
+
+    monkeypatch.setattr(utils.sys, "platform", "linux")
+    monkeypatch.setattr(utils.os, "name", "nt")
+    assert utils._use_headful_xvfb(custom_chromium=False) is False
+
+
+def test_configure_headless_macos_stock_does_not_start_xvfb(monkeypatch):
+    calls = []
+    monkeypatch.setattr(utils.os, "name", "posix")
+    monkeypatch.setattr(utils.sys, "platform", "darwin")
+    monkeypatch.setenv("HEADLESS", "true")
+    monkeypatch.setattr(utils, "_is_custom_chromium", lambda: False)
+    monkeypatch.setattr(utils, "start_xvfb_display", lambda *_args, **_kwargs: calls.append("xvfb"))
+
+    assert utils._configure_headless() is False
+    assert calls == []
+
+
+def test_stop_xvfb_display_stops_and_clears_singleton(monkeypatch):
+    xvfb = MagicMock()
+    monkeypatch.setattr(utils, "XVFB_DISPLAY", xvfb)
+
+    utils.stop_xvfb_display()
+
+    xvfb.stop.assert_called_once_with()
+    assert utils.XVFB_DISPLAY is None
+
+
+def test_start_xvfb_display_registers_atexit_cleanup(monkeypatch):
+    instances = []
+    registrations = []
+
+    class FakeXvfb:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.started = False
+            instances.append(self)
+
+        def start(self):
+            self.started = True
+
+    monkeypatch.setattr(utils, "XVFB_DISPLAY", None)
+    monkeypatch.setattr(utils, "Xvfb", FakeXvfb)
+    monkeypatch.setattr(utils.atexit, "register", lambda func: registrations.append(func))
+    monkeypatch.setenv("XVFB_WIDTH", "1280")
+    monkeypatch.setenv("XVFB_HEIGHT", "720")
+
+    utils.start_xvfb_display()
+    utils.start_xvfb_display()
+
+    assert len(instances) == 1
+    assert instances[0].started is True
+    assert instances[0].kwargs["width"] == 1280
+    assert instances[0].kwargs["height"] == 720
+    assert registrations == [utils.stop_xvfb_display]
+    assert utils.XVFB_DISPLAY is instances[0]
+
+
+def test_start_xvfb_display_uses_launch_profile_dimensions(monkeypatch):
+    from flaresolverr.stealth_profile import StealthProfile
+
+    instances = []
+
+    class FakeXvfb:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            instances.append(self)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(utils, "XVFB_DISPLAY", None)
+    monkeypatch.setattr(utils, "Xvfb", FakeXvfb)
+    monkeypatch.setattr(utils.atexit, "register", lambda _func: None)
+    monkeypatch.delenv("XVFB_WIDTH", raising=False)
+    monkeypatch.delenv("XVFB_HEIGHT", raising=False)
+    monkeypatch.delenv("XVFB_COLORDEPTH", raising=False)
+    profile = StealthProfile("test-display", 1440, 900, panel_height=28, cores=4, ram_gb=8)
+
+    utils.start_xvfb_display(profile)
+
+    assert instances[0].kwargs["width"] == 1440
+    assert instances[0].kwargs["height"] == 900
+
+
+def test_configure_headless_passes_launch_profile_to_xvfb(monkeypatch):
+    from flaresolverr.stealth_profile import StealthProfile
+
+    calls = []
+    profile = StealthProfile("test-display", 1440, 900, panel_height=28, cores=4, ram_gb=8)
+    monkeypatch.setattr(utils.os, "name", "posix")
+    monkeypatch.setattr(utils.sys, "platform", "linux")
+    monkeypatch.setenv("HEADLESS", "true")
+    monkeypatch.delenv("CHROME_HEADFUL_XVFB", raising=False)
+    monkeypatch.setattr(utils, "_is_custom_chromium", lambda: False)
+    monkeypatch.setattr(utils, "start_xvfb_display", lambda value=None: calls.append(value))
+
+    assert utils._configure_headless(profile=profile) is False
+    assert calls == [profile]

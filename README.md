@@ -101,6 +101,7 @@ The `GET /health` endpoint returns the service status along with runtime metrics
 | ACCEPT_LANGUAGE    | en-US,en               | Default `Accept-Language` header sent by the browser. Can be overridden per-request or per-session via the `acceptLanguage` parameter. Example: `ACCEPT_LANGUAGE=de-DE,de`. |
 | HEADLESS           | true                   | Only for debugging. To run the web browser in headless mode or visible.                                                                  |
 | HIDE_WINDOW        | true                   | Windows only. When running head-full (`HEADLESS=false`), hide the browser window at process creation. The browser is still a fully-rendered non-headless Chrome - interaction goes through the automation interface, not the OS input queue - so challenge solving is unaffected. Set to `false` to see the window. |
+| CHROME_HEADFUL_XVFB | true                  | Linux/FreeBSD stock Chromium only. With `HEADLESS=true`, run a head-full browser inside the Xvfb virtual display instead of passing `--headless=new`; the window remains invisible while avoiding the headless browser identity. Set to `false` to restore the old stock `--headless=new` behavior. Custom patched Chromium is unaffected. |
 | DISABLE_MEDIA      | false                  | To disable loading images, CSS, and other media in the web browser to save network bandwidth.                                            |
 | BROWSER_WAIT_TIMEOUT | 1                    | Seconds to wait for the web browser to reach an expected page state on each attempt. Increase it on slow hosts or slow websites.         |
 | CHALLENGE_PROBE_GRACE | 12                  | Seconds after challenge detection before the resolver starts probing the challenge DOM or attempting verify clicks. Automatic Turnstile verification needs an undisturbed window — probing it too early can stall the challenge. |
@@ -131,7 +132,7 @@ The `GET /health` endpoint returns the service status along with runtime metrics
 | XVFB_HEIGHT        | profile height      | Height of the Xvfb virtual display in pixels. Only used in headless mode on Linux. Defaults to the resolved stealth profile height. |
 | XVFB_COLORDEPTH    | 24                     | Color depth (bits per pixel) of the Xvfb virtual display. Common values: 8, 16, 24, 32. Only used in headless mode on Linux.          |
 | CHROME_DISABLE_OPTIMIZATIONS | false        | If `true`, skips all built-in Chrome optimization flags (e.g. `--renderer-process-limit=1`, `--disable-breakpad`, `--in-process-gpu`, `--disable-background-networking`, etc.) to use stock Chrome behavior. |
-| CHROME_EXTRA_FLAGS | none                   | Comma-separated list of extra Chrome CLI flags to append. Example: `CHROME_EXTRA_FLAGS=--single-process,--disable-gpu` |
+| CHROME_EXTRA_FLAGS | none                   | Extra Chrome CLI flags to append. Comma-separated is the legacy form (`--single-process,--disable-gpu`); commas inside a switch value such as `--enable-features=A,B` are preserved. Whitespace-separated shell-style quoting is also accepted. |
 | CHROME_ENABLE_ZYGOTE | false                | If `true`, drops the default `--no-zygote` flag so Chrome keeps its zygote process. Renderer processes then fork from the zygote and share memory pages copy-on-write instead of being spawned fresh, reducing per-renderer memory in multi-session containers. |
 | ENABLE_CORE_DUMPS  | false                  | Keep the inherited `RLIMIT_CORE` limit so the server and Chromium can write core dumps. Default `false` disables core dumps process-wide on POSIX at startup - Chromium crashes can otherwise write multi-GB core files and exhaust the container volume (upstream issue #825). Set to `true` only for debugging. |
 
@@ -140,6 +141,12 @@ Environment variables are set differently depending on the operating system. Som
 - Docker: Take a look at the Docker section in this document. Environment variables can be set in the `docker-compose.yml` file or in the Docker CLI command.
 - Linux: Run `export LOG_LEVEL=debug` and then run `flaresolverr` in the same shell.
 - Windows: Open `cmd.exe`, run `set LOG_LEVEL=debug` and then run `flaresolverr.exe` in the same shell.
+
+### Optional hardware WebGL on Linux
+
+Headless Chromium normally falls back to SwiftShader/SwANGLE WebGL. On Linux hosts with a working Vulkan driver, `CHROME_EXTRA_FLAGS=--use-angle=vulkan` is an experimental opt-in that can make both custom and stock Chromium use the real Vulkan GPU. Do not enable it blindly: the real GPU model and driver version are stable cross-session fingerprint bits and may be more linkable than the software fallback.
+
+Docker containers need the GPU render device and a matching Vulkan driver/ICD visible inside the container. Mesa/Intel/AMD setups typically pass `/dev/dri` (for example the host's `/dev/dri/renderD128` render node) with correct render-group or ACL permissions; NVIDIA setups usually need the NVIDIA Container Toolkit or equivalent `/dev/nvidia*` and driver mounts. Validate the result with `tests/integration/test_gpu_architecture.py` rather than assuming that device passthrough worked.
 
 ## Prometheus exporter
 

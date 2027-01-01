@@ -311,13 +311,14 @@ def _start_server():
 
 def _debug_port_and_browser_pid(driver):
     proc = getattr(driver, "_chrome_proc", None)
-    if not proc:
+    browser_pid = proc.pid if proc else getattr(driver, "browser_pid", None)
+    if not browser_pid:
         return None, None
     try:
-        with open(f"/proc/{proc.pid}/cmdline", "rb") as f:
+        with open(f"/proc/{browser_pid}/cmdline", "rb") as f:
             cmdline = f.read().replace(b"\x00", b" ").decode()
         port = int(re.search(r"--remote-debugging-port=(\d+)", cmdline).group(1))
-        return port, proc.pid
+        return port, browser_pid
     except Exception:
         return None, None
 

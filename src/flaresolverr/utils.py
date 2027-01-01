@@ -1,3 +1,4 @@
+import atexit
 import functools
 import glob
 import hashlib
@@ -10,6 +11,7 @@ import os
 import platform
 import random
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -65,6 +67,7 @@ CHROME_MAJOR_VERSION: str | None = None
 CHROME_FULL_VERSION: str | None = None
 USER_AGENT: str | None = None
 XVFB_DISPLAY = None
+_XVFB_LOCK = threading.Lock()
 PATCHED_DRIVER_PATH: str | None = None
 _STEALTH_SCRIPT: str | None = None
 _STEALTH_FALLBACK_SCRIPT: str | None = None
@@ -346,11 +349,67 @@ def get_config_chrome_enable_zygote() -> bool:
     return os.environ.get("CHROME_ENABLE_ZYGOTE", "false").lower() == "true"
 
 
+def get_config_chrome_headful_xvfb() -> bool:
+    """Run the stock Linux/FreeBSD browser head-full inside Xvfb.
+
+    This avoids the headless-mode browser identity while HEADLESS=true still
+    keeps the window invisible. Set CHROME_HEADFUL_XVFB=false to restore the
+    old --headless=new stock-browser behavior.
+    """
+    value = os.environ.get("CHROME_HEADFUL_XVFB", "true").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def _use_headful_xvfb(custom_chromium: bool | None = None) -> bool:
+    """Return True when the stock UC browser should use Xvfb instead of --headless."""
+    if os.name == "nt" or not sys.platform.startswith(("linux", "freebsd")):
+        return False
+    if not get_config_headless() or not get_config_chrome_headful_xvfb():
+        return False
+    if custom_chromium is None:
+        custom_chromium = _is_custom_chromium()
+    return not custom_chromium
+
+
+def _split_chrome_extra_flags(raw: str) -> list[str]:
+    """Split legacy comma or shell-style whitespace separated Chrome flags.
+
+    A comma is a legacy delimiter only when the next non-space characters start
+    a new ``--`` switch. Commas inside switch values or quoted text are data.
+    """
+    normalized = []
+    quote = None
+    escaped = False
+    for index, char in enumerate(raw):
+        if escaped:
+            escaped = False
+            normalized.append(char)
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            normalized.append(char)
+            continue
+        if quote is not None:
+            if char == quote:
+                quote = None
+            normalized.append(char)
+            continue
+        if char in ("'", '"'):
+            quote = char
+            normalized.append(char)
+            continue
+        if char == "," and re.match(r"\s*--", raw[index + 1 :]):
+            normalized.append(" ")
+            continue
+        normalized.append(char)
+    return [flag for flag in shlex.split("".join(normalized)) if flag]
+
+
 def get_config_chrome_extra_flags() -> list[str]:
     raw = os.environ.get("CHROME_EXTRA_FLAGS", "").strip()
     if not raw:
         return []
-    return [flag.strip() for flag in raw.split(",") if flag.strip()]
+    return _split_chrome_extra_flags(raw)
 
 
 def get_config_agent_check_port() -> int | None:
@@ -1064,7 +1123,7 @@ def _resolve_driver_paths() -> tuple[str | None, str | None]:
     return driver_exe_path, version_main
 
 
-def _configure_headless(options: "uc.ChromeOptions | None" = None) -> bool:
+def _configure_headless(options: "uc.ChromeOptions | None" = None, profile: StealthProfile | None = None) -> bool:
     """Configure headless mode and return windows_headless flag."""
     if os.name == "nt":
         # windows_headless only affects process creation on Windows (SW_HIDE).
@@ -1079,11 +1138,11 @@ def _configure_headless(options: "uc.ChromeOptions | None" = None) -> bool:
         return False
 
     # Custom Chromium is launched with --headless=new below, which needs no
-    # display at all. Only the undetected-chromedriver path runs a headed
-    # browser inside the virtual display, so Xvfb is not a hard dependency
-    # for custom builds (issue #255).
-    if not _is_custom_chromium():
-        start_xvfb_display()
+    # display at all. Only the stock undetected-chromedriver path runs a
+    # head-full browser inside the virtual display, so Xvfb is neither a hard
+    # dependency for custom builds nor needed for real headless operation.
+    if _use_headful_xvfb():
+        start_xvfb_display(profile)
     return False
 
 
@@ -1228,6 +1287,12 @@ def _build_chrome_env() -> dict[str, str]:
     search path when the bootloader preserved one, otherwise remove the override.
     """
     environment = os.environ.copy()
+    # Linux Chrome 113+ also reads CHROME_EXTRA_FLAGS itself as a
+    # whitespace-separated list. FlareSolverr already parses that variable and
+    # appends the resulting arguments explicitly; leaving the raw value in the
+    # child environment makes Chrome append it a second time, potentially as
+    # one comma-joined malformed argument.
+    environment.pop("CHROME_EXTRA_FLAGS", None)
     if not (sys.platform.startswith("linux") and getattr(sys, "frozen", False)):
         return environment
 
@@ -1949,11 +2014,16 @@ def get_webdriver(
         options = _build_chrome_options(effective_stealth_mode, load_extension=use_extension, profile=profile, seed=profile_seed)
         if proxy_ext_dir:
             options.add_argument(f"--load-extension={os.path.abspath(proxy_ext_dir)}")
-        windows_headless = _configure_headless()
+        windows_headless = _configure_headless(profile=profile)
         driver_exe_path, version_main = _resolve_driver_paths()
         browser_executable_path = get_chrome_exe_path()
         browser_env = _build_chrome_env()
         custom_chromium = _is_custom_chromium()
+        use_headful_xvfb = _use_headful_xvfb(custom_chromium)
+        if use_headful_xvfb and not any(arg.startswith("--ozone-platform") for arg in options.arguments):
+            # Xvfb is an X11 display even when the host session uses Wayland.
+            options.add_argument("--ozone-platform=x11")
+            logger.debug("Starting stock Chromium head-full inside Xvfb instead of --headless=new.")
 
         if browser_executable_path:
             options.binary_location = browser_executable_path
@@ -2049,7 +2119,7 @@ def get_webdriver(
                 driver_executable_path=driver_exe_path,
                 version_main=version_main,
                 windows_headless=windows_headless,
-                headless=get_config_headless(),
+                headless=get_config_headless() and not use_headful_xvfb,
                 browser_env=browser_env,
             )
             driver._flaresolverr_launch_args = list(options.arguments)  # type: ignore[attr-defined]
@@ -2299,21 +2369,35 @@ def get_user_agent(driver=None) -> str:
             driver.quit()
 
 
-def start_xvfb_display() -> None:
+def start_xvfb_display(profile: StealthProfile | None = None) -> None:
     global XVFB_DISPLAY
-    if XVFB_DISPLAY is None:
+    with _XVFB_LOCK:
+        if XVFB_DISPLAY is not None:
+            return
         if Xvfb is None:
             raise RuntimeError("xvfbwrapper is required to start a virtual display")
-        # The virtual display is a process-wide singleton shared by all
-        # sessions, so it cannot follow per-launch profiles; the profile
-        # dimensions are only the defaults and explicit env wins. Pinning
+        # The first launch supplies its profile dimensions, but the virtual
+        # display is a process-wide singleton shared by all sessions and cannot
+        # be resized for later profiles. Explicit env wins; pinning
         # STEALTH_PROFILE_SEED keeps headed mode deterministic.
-        xvfb_profile, _ = resolve_stealth_profile()
+        xvfb_profile = profile or resolve_stealth_profile()[0]
         width = int(os.environ.get("XVFB_WIDTH", str(xvfb_profile.width)))
         height = int(os.environ.get("XVFB_HEIGHT", str(xvfb_profile.height)))
         colordepth = int(os.environ.get("XVFB_COLORDEPTH", "24"))
-        XVFB_DISPLAY = Xvfb(width=width, height=height, colordepth=colordepth)
-        XVFB_DISPLAY.start()
+        xvfb = Xvfb(width=width, height=height, colordepth=colordepth)
+        xvfb.start()
+        XVFB_DISPLAY = xvfb
+        atexit.register(stop_xvfb_display)
+
+
+def stop_xvfb_display() -> None:
+    """Stop the process-wide Xvfb display during interpreter shutdown."""
+    global XVFB_DISPLAY
+    with _XVFB_LOCK:
+        xvfb = XVFB_DISPLAY
+        XVFB_DISPLAY = None
+    if xvfb is not None:
+        xvfb.stop()
 
 
 def object_to_dict(_object: Any) -> dict[str, Any]:

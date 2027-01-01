@@ -345,7 +345,7 @@ class TestGetWebdriverSetupFailure:
         options.binary_location = ""
         monkeypatch.setattr(utils, "_is_custom_chromium", lambda: False)
         monkeypatch.setattr(utils, "_build_chrome_options", lambda *a, **kw: options)
-        monkeypatch.setattr(utils, "_configure_headless", lambda: False)
+        monkeypatch.setattr(utils, "_configure_headless", lambda *_args, **_kwargs: False)
         monkeypatch.setattr(utils, "_resolve_driver_paths", lambda: ("/fake/chromedriver", 148))
         monkeypatch.setattr(utils, "get_chrome_exe_path", lambda: "/fake/chrome")
         monkeypatch.setattr(utils, "_build_chrome_env", lambda: {})
@@ -405,7 +405,7 @@ class TestGetWebdriverSetupFailure:
 
         monkeypatch.setattr(utils, "_is_custom_chromium", lambda: True)
         monkeypatch.setattr(utils, "_build_chrome_options", lambda *a, **kw: options)
-        monkeypatch.setattr(utils, "_configure_headless", lambda: False)
+        monkeypatch.setattr(utils, "_configure_headless", lambda *_args, **_kwargs: False)
         monkeypatch.setattr(utils, "_resolve_driver_paths", lambda: ("/fake/chromedriver", 148))
         monkeypatch.setattr(utils, "get_chrome_exe_path", lambda: "/fake/chrome")
         monkeypatch.setattr(utils, "_find_free_port", lambda: 9999)
