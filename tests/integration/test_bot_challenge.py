@@ -160,7 +160,16 @@ class TestBotChallenge(unittest.TestCase):
                 "url": static_url,
                 "stealth": True,
                 "actions": [
-                    {"type": "wait", "seconds": 8},
+                    # Completion-based wait: the static "Analyzing..." badge is
+                    # replaced by the scoring result badge when the detector
+                    # suite finishes. A fixed sleep raced slow CI runners - the
+                    # click landed before showJSONOutput was ready and pre/code
+                    # never appeared.
+                    {
+                        "type": "wait_for",
+                        "selector": "//div[@id='overall-status']/span[not(contains(text(), 'Analyzing'))]",
+                        "timeout": 30000,
+                    },
                     {"type": "click", "selector": "//button[@onclick='showJSONOutput()']"},
                     {"type": "wait_for", "selector": "//pre/code", "timeout": 5000},
                 ],
@@ -283,7 +292,16 @@ class TestBotChallenge(unittest.TestCase):
                 "url": static_url,
                 "stealth": True,
                 "actions": [
-                    {"type": "wait", "seconds": 8},
+                    # Completion-based wait: the static "Analyzing..." badge is
+                    # replaced by the scoring result badge when the detector
+                    # suite finishes. A fixed sleep raced slow CI runners - the
+                    # click landed before showJSONOutput was ready and pre/code
+                    # never appeared.
+                    {
+                        "type": "wait_for",
+                        "selector": "//div[@id='overall-status']/span[not(contains(text(), 'Analyzing'))]",
+                        "timeout": 30000,
+                    },
                     {"type": "click", "selector": "//button[@onclick='showJSONOutput()']"},
                     {"type": "wait_for", "selector": "//pre/code", "timeout": 5000},
                 ],
