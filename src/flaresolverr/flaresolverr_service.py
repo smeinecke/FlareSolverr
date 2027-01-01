@@ -13,7 +13,7 @@ import time
 from datetime import timedelta
 from html import escape
 from typing import Any, cast
-from urllib.parse import parse_qsl, quote, urljoin, urlparse
+from urllib.parse import parse_qsl, quote, urljoin, urlparse, urlunparse
 
 from func_timeout import FunctionTimedOut, func_timeout
 from selenium.common import InvalidCookieDomainException
@@ -261,6 +261,27 @@ def _redact_headers_for_log(headers: list[Any] | None) -> list[Any] | None:
     return redacted
 
 
+def _redact_url_for_log(url: str) -> str:
+    """Redact URL userinfo plus query and fragment values for request logs."""
+    redacted = utils._redact_url_credentials(url)
+    try:
+        parsed = urlparse(redacted)
+    except ValueError:
+        return "<invalid-url>"
+    if not parsed.scheme or not parsed.netloc:
+        return "<invalid-url>"
+
+    query = parsed.query
+    if query:
+        query_parts = []
+        for part in query.split("&"):
+            key, separator, _value = part.partition("=")
+            query_parts.append(f"{key}=***" if separator else key)
+        query = "&".join(query_parts)
+    fragment = "***" if parsed.fragment else ""
+    return urlunparse((parsed.scheme, parsed.netloc, parsed.path, parsed.params, query, fragment))
+
+
 def _redact_request_for_log(req_dict: dict) -> dict:
     """Return a request copy with credentials, bodies, and token material redacted."""
     redacted = dict(req_dict)
@@ -273,12 +294,12 @@ def _redact_request_for_log(req_dict: dict) -> dict:
                 proxy[key] = "***"  # nosec B105
         url = proxy.get("url")
         if isinstance(url, str):
-            proxy["url"] = utils._redact_url_credentials(url)
+            proxy["url"] = _redact_url_for_log(url)
         redacted["proxy"] = proxy
 
     url = redacted.get("url")
     if isinstance(url, str):
-        redacted["url"] = utils._redact_url_credentials(url)
+        redacted["url"] = _redact_url_for_log(url)
 
     if "headers" in redacted:
         redacted["headers"] = _redact_headers_for_log(redacted.get("headers"))
@@ -310,10 +331,33 @@ def _redact_request_for_log(req_dict: dict) -> dict:
     return redacted
 
 
+def _safe_url_for_log(url: str) -> str:
+    """Return scheme, host and path without userinfo, query, or fragment."""
+    try:
+        parsed = urlparse(url)
+    except (TypeError, ValueError):
+        return "<invalid-url>"
+    if not parsed.scheme or not parsed.netloc:
+        return "<invalid-url>"
+    hostport = parsed.netloc.rsplit("@", 1)[-1]
+    return f"{parsed.scheme}://{hostport}{parsed.path or '/'}"
+
+
+def _summarize_request_for_log(req: V1RequestBase) -> str:
+    """Return a low-sensitivity one-line request summary for INFO logs."""
+    parts = [f"cmd={req.cmd or '<missing>'}"]
+    if req.session:
+        parts.append(f"session={req.session}")
+    if req.url:
+        parts.append(f"url={_safe_url_for_log(req.url)}")
+    return " ".join(parts)
+
+
 def controller_v1_endpoint(req: V1RequestBase) -> V1ResponseBase:
     start_ts = int(time.time() * 1000)
-    if logger.isEnabledFor(logging.INFO):
-        logger.info(f"Incoming request => POST /v1 body: {_redact_request_for_log(utils.object_to_dict(req))}")
+    logger.info("Incoming request => POST /v1 %s", _summarize_request_for_log(req))
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug("Incoming request body: %s", _redact_request_for_log(utils.object_to_dict(req)))
 
     if _PARALLEL_REQUESTS_SEMAPHORE is not None and not _PARALLEL_REQUESTS_SEMAPHORE.acquire(blocking=False):
         res = V1ResponseBase({})

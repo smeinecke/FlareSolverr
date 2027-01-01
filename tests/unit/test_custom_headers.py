@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from flaresolverr.dtos import V1RequestBase
+from flaresolverr.dtos import V1RequestBase, V1ResponseBase
 
 from flaresolverr import flaresolverr_service as service
 import logging
@@ -297,7 +297,7 @@ class TestRequestLogRedaction:
     def test_request_log_redacts_sensitive_fields(self):
         req = {
             "cmd": "request.post",
-            "url": "https://user:pass@example.com/api",
+            "url": "https://user:pass@example.com/api?token=query-secret#fragment-secret",
             "headers": [
                 {"name": "Authorization", "value": "Bearer secret"},
                 "Cookie: session=secret",
@@ -327,14 +327,78 @@ class TestRequestLogRedaction:
             "typed-secret",
             "localStorage.token",
             "window.token",
+            "query-secret",
+            "fragment-secret",
         ):
             assert secret not in serialized
         assert redacted["headers"][0]["name"] == "Authorization"
         assert redacted["headers"][1] == "Cookie: ***"
         assert redacted["cookies"][0]["name"] == "sid"
         assert redacted["proxy"]["url"] == "http://***:***@proxy.local:8080"
-        assert redacted["url"] == "https://***:***@example.com/api"
+        assert redacted["url"] == "https://***:***@example.com/api?token=***#***"
         assert req["postData"] == "token=secret"
+
+    def test_safe_url_for_log_removes_userinfo_query_and_fragment(self):
+        safe = service._safe_url_for_log("https://user:pass@example.com:8443/login?token=query-secret#fragment")
+
+        assert safe == "https://example.com:8443/login"
+        assert "query-secret" not in safe
+        assert "user:pass" not in safe
+
+    def test_redact_url_for_log_fails_closed_for_invalid_urls(self):
+        redacted = service._redact_url_for_log("https://[invalid/path?token=query-secret#fragment-secret")
+
+        assert redacted == "<invalid-url>"
+        assert "query-secret" not in redacted
+        assert "fragment-secret" not in redacted
+
+    def test_controller_logs_coarse_info_and_redacted_body_at_debug(self, monkeypatch, caplog):
+        req = V1RequestBase({
+            "cmd": "request.post",
+            "url": "https://user:pass@example.com/login?token=query-secret#fragment",
+            "session": "session-1",
+            "postData": "token=body-secret",
+        })
+        monkeypatch.setattr(
+            service,
+            "_controller_v1_handler",
+            lambda _req: V1ResponseBase({"status": "ok", "message": "done"}),
+        )
+        caplog.set_level(logging.DEBUG, logger="flaresolverr.flaresolverr_service")
+
+        service.controller_v1_endpoint(req)
+
+        info_records = [
+            record
+            for record in caplog.records
+            if record.name == "flaresolverr.flaresolverr_service"
+            and record.levelno == logging.INFO
+            and record.getMessage().startswith("Incoming request =>")
+        ]
+        debug_records = [
+            record
+            for record in caplog.records
+            if record.name == "flaresolverr.flaresolverr_service"
+            and record.levelno == logging.DEBUG
+            and record.getMessage().startswith("Incoming request body:")
+        ]
+        assert len(info_records) == 1
+        assert len(debug_records) == 1
+
+        info_message = info_records[0].getMessage()
+        assert "cmd=request.post" in info_message
+        assert "session=session-1" in info_message
+        assert "url=https://example.com/login" in info_message
+        assert "query-secret" not in info_message
+        assert "body-secret" not in info_message
+        assert "user:pass" not in info_message
+        assert "postData" not in info_message
+
+        debug_message = debug_records[0].getMessage()
+        assert "postData" in debug_message
+        assert "body-secret" not in debug_message
+        assert "query-secret" not in debug_message
+        assert "token=***" in debug_message
 
 
 class TestHeadersEdgeCases:
