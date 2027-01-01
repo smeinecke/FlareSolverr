@@ -39,6 +39,7 @@ PATCH_IDS = [
     "net-timing",  # Patch 19: resource-timing DNS synthesis (opt-in)
     "screen-geometry",  # Patch 20: screen geometry coherence (issue #200)
     "fingerprint-noise",  # Patch 21: deterministic seeded readback noise (issue #204)
+    "google-brand",  # Patch 23: emit branded Google Chrome userAgentData/sec-ch-ua brand entry
 ]
 
 
@@ -449,6 +450,49 @@ class PatchApplier:
                 "  }"
             ),
             "gate Headless UA prepend on stealth-native-ua switch",
+        )
+
+        # ──────────────────────────────────────────────────────────────────────────────
+        # Patch 23: Emit the branded "Google Chrome" userAgentData/sec-ch-ua
+        # brand entry even in chromium-branding builds. Upstream gates the
+        # brand on #if !BUILDFLAG(CHROMIUM_BRANDING), so vanilla builds ship
+        # brand lists containing only the grease entry + "Chromium" - a
+        # minority-browser shape that is trivially distinguishable from stock
+        # Google Chrome at the network layer before any JavaScript runs.
+        # The grease generation, brand ordering shuffle and version selection
+        # in GenerateBrandVersionList are seeded purely by the major version
+        # and identical between branded and vanilla builds, so supplying the
+        # branded product name reproduces stock Chrome's brand list exactly.
+        # Covers both the low-entropy major-version list and the high-entropy
+        # full-version list because both flow through GetUserAgentBrandList.
+        # Gated on --stealth-google-brand so the shape stays runtime-ablatable.
+        # File: components/embedder_support/user_agent_utils.cc
+        # ──────────────────────────────────────────────────────────────────────────────
+        print("Patch 23: gate Google Chrome brand entry on --stealth-google-brand")
+
+        self.patch(
+            "components/embedder_support/user_agent_utils.cc",
+            (
+                "  std::optional<std::string> brand;\n"
+                "#if !BUILDFLAG(CHROMIUM_BRANDING)\n"
+                "  brand = version_info::GetProductName();\n"
+                "#endif\n"
+            ),
+            (
+                "  std::optional<std::string> brand;\n"
+                "#if !BUILDFLAG(CHROMIUM_BRANDING)\n"
+                "  brand = version_info::GetProductName();\n"
+                "#endif\n"
+                "  // With --stealth-google-brand, emit the branded Google Chrome\n"
+                "  // brand entry even in chromium-branding builds. The shuffle\n"
+                "  // and grease in GenerateBrandVersionList are seeded by the\n"
+                "  // major version and identical across build brandings, so the\n"
+                "  // result matches stock Google Chrome's brand list exactly.\n"
+                '  if (base::CommandLine::ForCurrentProcess()->HasSwitch("stealth-google-brand")) {\n'
+                '    brand = "Google Chrome";\n'
+                "  }\n"
+            ),
+            "gate Google Chrome brand entry on stealth-google-brand switch",
         )
 
         # ──────────────────────────────────────────────────────────────────────────────

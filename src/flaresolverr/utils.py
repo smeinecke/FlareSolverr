@@ -757,6 +757,12 @@ def _custom_chromium_launch_args(
         ]
         if native_ua_active:
             stealth_switches.append("--stealth-native-ua")
+        # Patch 23: emit the branded Google Chrome sec-ch-ua/userAgentData
+        # brand entry instead of the chromium-branding minority shape. The
+        # upstream grease/shuffle is version-seeded and identical across
+        # brandings, so the result matches stock Google Chrome exactly.
+        if "stealth-google-brand" not in omit_flags and _custom_chromium_has_patch("google-brand"):
+            stealth_switches.append("--stealth-google-brand")
         stealth_switches.extend(_input_stack_switches(profile.mouse_poll_hz if profile else None))
         # Patch 17 is opt-in experimental like the input patches. The value
         # is parameterized: a positive integer is passed through as MiB,

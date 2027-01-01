@@ -793,6 +793,19 @@ class TestChromeOptionsConsolidation:
         # Legacy fallback keeps --user-agent for binaries without Patch 6b.
         assert [a for a in options.arguments if a.startswith("--user-agent=")]
 
+    def test_google_brand_flag_from_manifest(self, monkeypatch):
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["native-ua", "google-brand"])
+        assert "--stealth-google-brand" in options.arguments
+
+    def test_google_brand_flag_absent_without_manifest_patch(self, monkeypatch):
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["native-ua"])
+        assert "--stealth-google-brand" not in options.arguments
+
+    def test_google_brand_flag_omitted(self, monkeypatch):
+        monkeypatch.setenv("STEALTH_OMIT_FLAGS", "stealth-google-brand")
+        options = self._options(monkeypatch, stealth_mode="standard", custom=True, patches=["native-ua", "google-brand"])
+        assert "--stealth-google-brand" not in options.arguments
+
     def test_user_agent_fallback_uses_reduced_version(self, monkeypatch):
         options = self._options(monkeypatch, stealth_mode="off", custom=True, patches=[])
         ua_args = [a for a in options.arguments if a.startswith("--user-agent=")]
