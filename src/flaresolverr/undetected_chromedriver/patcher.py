@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import pathlib
+import platform
 import random
 import re
 import shutil
@@ -124,6 +125,8 @@ class Patcher(object):
         if self.platform.endswith("darwin"):
             if self.is_old_chromedriver:
                 self.platform_name = "mac64"
+            elif platform.machine().lower() in ("arm64", "aarch64"):
+                self.platform_name = "mac-arm64"
             else:
                 self.platform_name = "mac-x64"
             self.exe_name %= ""
@@ -441,6 +444,18 @@ class Patcher(object):
                     logger.debug("found block:\n%s\nreplacing with:\n%s" % (target_bytes, new_target_bytes))
                 fh.seek(0)
                 fh.write(new_content)
+        if self.platform.endswith("darwin") and platform.machine().lower() in ("arm64", "aarch64"):
+            # The byte patch invalidates the arm64 Mach-O code signature. macOS
+            # kills such binaries with SIGKILL unless they are ad-hoc re-signed.
+            result = subprocess.run(
+                ["codesign", "--force", "--sign", "-", self.executable_path],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if result.returncode != 0:
+                output = result.stderr.strip() or result.stdout.strip()
+                raise RuntimeError(f"could not ad-hoc re-sign patched chromedriver: {output}")
         logger.debug("patching took us {:.2f} seconds".format(time.perf_counter() - start))
 
     def __repr__(self):

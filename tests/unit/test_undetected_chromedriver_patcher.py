@@ -2,9 +2,11 @@ import gc
 import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from flaresolverr.undetected_chromedriver import patcher as patcher_module
 from flaresolverr.undetected_chromedriver.patcher import Patcher
 
 _STEALTH_MARKER = "/opt/chromium/.stealth-patched"
@@ -204,3 +206,81 @@ def test_freebsd_patcher_recovers_when_patched_binary_deleted(monkeypatch, tmp_p
     assert p2.auto() is True
     assert os.path.exists(p2.executable_path)
     assert p2.is_binary_patched(p2.executable_path)
+
+
+@pytest.mark.parametrize(
+    ("machine", "version_main", "expected"),
+    [
+        ("arm64", 148, "mac-arm64"),
+        ("aarch64", 148, "mac-arm64"),
+        ("x86_64", 148, "mac-x64"),
+        ("arm64", 114, "mac64"),
+    ],
+)
+def test_macos_platform_name_selects_matching_chromedriver(monkeypatch, machine, version_main, expected):
+    monkeypatch.setattr(patcher_module.platform, "machine", lambda: machine)
+    monkeypatch.setattr(Patcher, "platform", "darwin")
+
+    patcher = Patcher(version_main=version_main)
+
+    assert patcher.platform_name == expected
+
+
+def _patch_with_fake_codesign(monkeypatch, patcher: Patcher, fake_chromedriver: Path, machine: str):
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(patcher_module.platform, "machine", lambda: machine)
+    monkeypatch.setattr(patcher_module.subprocess, "run", fake_run)
+    shutil.copy(fake_chromedriver, patcher.executable_path)
+    os.chmod(patcher.executable_path, 0o755)
+    patcher.patch_exe()
+    return calls
+
+
+def test_patch_exe_adhoc_resigns_macos_arm64(monkeypatch, tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    fake = _make_fake_chromedriver(tmp_path)
+    patcher = _make_patcher(str(data_dir))
+    patcher.platform = "darwin"
+
+    calls = _patch_with_fake_codesign(monkeypatch, patcher, fake, "arm64")
+
+    assert calls == [(["codesign", "--force", "--sign", "-", patcher.executable_path], {"capture_output": True, "text": True, "check": False})]
+
+
+@pytest.mark.parametrize(("platform_name", "machine"), [("darwin", "x86_64"), ("linux", "aarch64")])
+def test_patch_exe_does_not_resign_outside_macos_arm64(monkeypatch, tmp_path, platform_name, machine):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    fake = _make_fake_chromedriver(tmp_path)
+    patcher = _make_patcher(str(data_dir))
+    patcher.platform = platform_name
+
+    calls = _patch_with_fake_codesign(monkeypatch, patcher, fake, machine)
+
+    assert calls == []
+
+
+def test_patch_exe_raises_when_macos_arm64_resign_fails(monkeypatch, tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    fake = _make_fake_chromedriver(tmp_path)
+    patcher = _make_patcher(str(data_dir))
+    patcher.platform = "darwin"
+
+    monkeypatch.setattr(patcher_module.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(
+        patcher_module.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=1, stdout="", stderr="codesign unavailable"),
+    )
+    shutil.copy(fake, patcher.executable_path)
+    os.chmod(patcher.executable_path, 0o755)
+
+    with pytest.raises(RuntimeError, match="codesign unavailable"):
+        patcher.patch_exe()
