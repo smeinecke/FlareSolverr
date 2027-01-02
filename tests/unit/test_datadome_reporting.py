@@ -298,3 +298,66 @@ class TestDataDomeOutcome:
         assert res.message == "Challenge not detected!"
         assert res.result.challenged is False
         assert captured["report"] == {"matched": False}
+
+
+class TestResolveEnabledServicesPluginOverride:
+    """_resolve_enabled_services keeps a plugin-registered 'datadome' in the
+    dispatch list; without a plugin it is filtered out and stays reporting-only."""
+
+    @staticmethod
+    def _req():
+        req = V1RequestBase.__new__(V1RequestBase)
+        req.enabledServices = ["cloudflare", "datadome"]
+        return req
+
+    def test_without_plugin_datadome_is_filtered_out(self):
+        from flaresolverr.services import SERVICE_MANAGER
+
+        assert SERVICE_MANAGER.get_service("datadome") is None
+        services, reporting = service._resolve_enabled_services(self._req(), None)
+        assert services == ["cloudflare"]
+        assert reporting is True
+
+    def test_plugin_registered_datadome_stays_in_dispatch(self):
+        from flaresolverr.services import SERVICE_MANAGER
+        from flaresolverr.services.base import ChallengeService
+
+        class _DummyDataDome(ChallengeService):
+            name = "datadome"
+
+            def detect(self, driver):
+                return False
+
+            def resolve(self, driver):
+                return None
+
+        SERVICE_MANAGER.register(_DummyDataDome())
+        try:
+            services, reporting = service._resolve_enabled_services(self._req(), None)
+            assert services == ["cloudflare", "datadome"]
+            assert reporting is True
+        finally:
+            SERVICE_MANAGER._services.pop("datadome", None)
+
+    def test_plugin_registered_but_not_requested_stays_inactive(self):
+        from flaresolverr.services import SERVICE_MANAGER
+        from flaresolverr.services.base import ChallengeService
+
+        class _DummyDataDome(ChallengeService):
+            name = "datadome"
+
+            def detect(self, driver):
+                return False
+
+            def resolve(self, driver):
+                return None
+
+        SERVICE_MANAGER.register(_DummyDataDome())
+        try:
+            req = V1RequestBase.__new__(V1RequestBase)
+            req.enabledServices = ["cloudflare"]
+            services, reporting = service._resolve_enabled_services(req, None)
+            assert services == ["cloudflare"]
+            assert reporting is False
+        finally:
+            SERVICE_MANAGER._services.pop("datadome", None)

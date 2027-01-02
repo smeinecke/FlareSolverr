@@ -23,6 +23,62 @@ from flaresolverr.bottle_plugins.error_plugin import error_plugin
 from flaresolverr.bottle_plugins.logger_plugin import logger_plugin
 from flaresolverr.dtos import STATUS_ERROR, V1RequestBase
 
+
+def _load_plugins() -> None:
+    """Import every .py module in FLARESOLVERR_PLUGINS_DIR at startup.
+
+    Each plugin module registers itself with SERVICE_MANAGER / SOLVER_MANAGER
+    on import. Failures are logged and skipped so a broken plugin cannot stop
+    the server."""
+    plugins_dir = os.environ.get("FLARESOLVERR_PLUGINS_DIR", "").strip()
+    if not plugins_dir:
+        return
+    import glob
+    import importlib.util
+
+    if not os.path.isdir(plugins_dir):
+        # a typo here silently disables every plugin otherwise
+        logger.error(f"FLARESOLVERR_PLUGINS_DIR does not exist: {plugins_dir}")
+        return
+
+    # late imports: the managers must be fully initialized before plugins
+    # register against them, and importing them here keeps module import order
+    # unaffected for embedders that never call _load_plugins.
+    from flaresolverr.captcha_solvers import SOLVER_MANAGER
+    from flaresolverr.services import SERVICE_MANAGER
+
+    for path in sorted(glob.glob(os.path.join(plugins_dir, "*.py"))):
+        name = f"flaresolverr_plugin_{os.path.splitext(os.path.basename(path))[0]}"
+        # Snapshot the registration tables so a plugin that fails midway can be
+        # rolled back completely: import failure must not leave half-initialized
+        # services or solvers in the dispatch chain. Restoring the full table
+        # (not just added keys) also undoes a failed plugin replacing an
+        # existing registration.
+        services_before = dict(SERVICE_MANAGER._services)
+        solvers_before = dict(SOLVER_MANAGER._solvers)
+        try:
+            spec = importlib.util.spec_from_file_location(name, path)
+            if spec is None or spec.loader is None:
+                continue
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            spec.loader.exec_module(module)
+            logger.info(f"Loaded plugin: {path}")
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            # SystemExit is caught deliberately, not by accident: plugins are
+            # trusted code, but the documented invariant is that a broken
+            # plugin - including one that calls sys.exit or pulls in a library
+            # that does - cannot stop the server. KeyboardInterrupt still
+            # propagates: that is the operator stopping the process, not a
+            # plugin defect.
+            sys.modules.pop(name, None)
+            SERVICE_MANAGER._services.clear()
+            SERVICE_MANAGER._services.update(services_before)
+            SOLVER_MANAGER._solvers.clear()
+            SOLVER_MANAGER._solvers.update(solvers_before)
+            logger.error(f"Failed to load plugin {path}: {e}")
+
+
 env_proxy_url = os.environ.get("PROXY_URL", None)
 env_proxy_username = os.environ.get("PROXY_USERNAME", None)
 env_proxy_password = os.environ.get("PROXY_PASSWORD", None)
@@ -300,6 +356,11 @@ if __name__ == "__main__":
     # Validate cluster/session ownership configuration before browser startup.
     instance_id = session_routing.get_instance_id()
     logger.info(f"FlareSolverr instance ID: {instance_id}")
+
+    # load external plugins (FLARESOLVERR_PLUGINS_DIR): every .py module in the
+    # directory is imported at startup and registers itself with the service /
+    # solver managers.
+    _load_plugins()
 
     # test browser installation
     flaresolverr_service.test_browser_installation()

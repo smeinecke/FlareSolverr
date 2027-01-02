@@ -1191,13 +1191,18 @@ def _terminate_disposable_chromedriver(driver: WebDriver | BrowserContext) -> bo
 
 def _resolve_enabled_services(req: V1RequestBase, session: Any) -> tuple[list[str], bool]:
     """Resolve the effective enabledServices list for a request and split off
-    the datadome pseudo-service. Returns (challenge_services, datadome_reporting)."""
+    the datadome pseudo-service. Returns (challenge_services, datadome_reporting).
+
+    A plugin-registered 'datadome' service (FLARESOLVERR_PLUGINS_DIR) stays in
+    the dispatch list; otherwise datadome remains reporting-only."""
     enabled_services = req.enabledServices
     if enabled_services is None and session is not None:
         enabled_services = session.enabled_services
     if enabled_services is None:
         enabled_services = list(sessions.DEFAULT_ENABLED_SERVICES)
     datadome_reporting = "datadome" in enabled_services
+    if datadome_reporting and SERVICE_MANAGER.get_service("datadome") is not None:
+        return list(enabled_services), datadome_reporting
     return [name for name in enabled_services if name != "datadome"], datadome_reporting
 
 

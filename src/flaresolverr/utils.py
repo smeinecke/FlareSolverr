@@ -233,16 +233,6 @@ def get_config_disable_media() -> bool:
     return os.environ.get("DISABLE_MEDIA", "false").lower() == "true"
 
 
-def get_config_datadome_solver() -> bool:
-    """Enable the active DataDome solver (otherwise datadome stays reporting-only)."""
-    return os.environ.get("DATADOME_SOLVER", "false").lower() == "true"
-
-
-def get_config_datadome_whisper_url() -> str:
-    """Whisper HTTP API base URL for the DataDome audio puzzle (empty = disabled)."""
-    return os.environ.get("DATADOME_WHISPER_URL", "").strip()
-
-
 def get_config_browser_wait_timeout() -> int:
     return int(os.environ.get("BROWSER_WAIT_TIMEOUT", "1"))
 
