@@ -159,6 +159,7 @@ class TestBotChallenge(unittest.TestCase):
                 "cmd": "request.get",
                 "url": static_url,
                 "stealth": True,
+                "maxTimeout": 150000,
                 "actions": [
                     # Completion-based wait: the static "Analyzing..." badge is
                     # replaced by the scoring result badge when the detector
@@ -234,6 +235,7 @@ class TestBotChallenge(unittest.TestCase):
                 "cmd": "request.get",
                 "url": interactions_url,
                 "stealth": True,
+                "maxTimeout": 150000,
                 "actions": [
                     {"type": "wait", "seconds": 1},
                     {"type": "fill", "selector": "//input[@id='email']", "value": "test@example.com"},
@@ -291,6 +293,7 @@ class TestBotChallenge(unittest.TestCase):
                 "cmd": "request.get",
                 "url": static_url,
                 "stealth": True,
+                "maxTimeout": 150000,
                 "actions": [
                     # Completion-based wait: the static "Analyzing..." badge is
                     # replaced by the scoring result badge when the detector
