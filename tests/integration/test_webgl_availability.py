@@ -30,7 +30,6 @@ import http.server
 import os
 import sys
 import threading
-import time
 import unittest
 
 import pytest
@@ -110,28 +109,29 @@ class TestWebGLAvailability(unittest.TestCase):
         self.origin.shutdown()
 
     def test_webgl_contexts_and_webgpu_adapter_are_available(self):
-        driver = utils.get_webdriver()
-        try:
-            driver.get(f"http://127.0.0.1:{self.port}/")
-            # GPU-process initialization is asynchronous: on loaded CI runners a
-            # probe fired immediately after navigation can race it and see null
-            # contexts even though the stack is healthy (WebGPU resolving while
-            # WebGL is null is the signature - the GPU process is alive, just
-            # not finished initializing the GL path). A genuinely missing
-            # capability (the regression this test guards, e.g. a dropped
-            # --enable-unsafe-swiftshader) never recovers, so re-probing for a
-            # few seconds absorbs the init race without weakening the guard.
-            probe = driver.execute_script(PROBE_JS)
-            deadline = time.time() + 15
-            while (
-                not (probe["webgl1"]["present"] and probe["webgl2"]["present"])
-                and time.time() < deadline
-            ):
-                time.sleep(1)
+        # WebGL availability is decided once per browser instance: GL init in
+        # the GPU process either succeeds at startup or never does (a probe
+        # retry inside the same instance cannot recover - verified in CI).
+        # On CPU-starved shared runners that init sometimes loses its race and
+        # the instance lives with null contexts while WebGPU keeps resolving
+        # (Dawn initializes independently of the GL path). The failure is
+        # per-instance, so relaunching is what distinguishes it from the
+        # regression this test guards: a dropped --enable-unsafe-swiftshader
+        # breaks EVERY instance deterministically, while the environmental
+        # case recovers in a fresh instance with high probability.
+        probe = None
+        gpu = None
+        for attempt in (1, 2):
+            driver = utils.get_webdriver()
+            try:
+                driver.get(f"http://127.0.0.1:{self.port}/")
                 probe = driver.execute_script(PROBE_JS)
-            gpu = driver.execute_async_script(WEBGPU_PROBE_JS)
-        finally:
-            driver.quit()
+                gpu = driver.execute_async_script(WEBGPU_PROBE_JS)
+            finally:
+                driver.quit()
+            if probe["webgl1"]["present"] and probe["webgl2"]["present"]:
+                break
+            print(f"\n  attempt {attempt}: null WebGL contexts, relaunching")
 
         print(f"\n  webgl probe: {probe}")
         print(f"  webgpu probe: {gpu}")
@@ -157,8 +157,7 @@ class TestWebGLAvailability(unittest.TestCase):
         )
         self.assertIsNotNone(
             gpu["adapter"],
-            "WebGPU requestAdapter() resolved null - WebGL-present/WebGPU-absent is "
-            "self-contradictory for a desktop chrome (fixed by --enable-unsafe-webgpu)",
+            "WebGPU requestAdapter() resolved null - WebGL-present/WebGPU-absent is self-contradictory for a desktop chrome (fixed by --enable-unsafe-webgpu)",
         )
 
 
