@@ -233,6 +233,16 @@ def get_config_disable_media() -> bool:
     return os.environ.get("DISABLE_MEDIA", "false").lower() == "true"
 
 
+def get_config_datadome_solver() -> bool:
+    """Enable the active DataDome solver (otherwise datadome stays reporting-only)."""
+    return os.environ.get("DATADOME_SOLVER", "false").lower() == "true"
+
+
+def get_config_datadome_whisper_url() -> str:
+    """Whisper HTTP API base URL for the DataDome audio puzzle (empty = disabled)."""
+    return os.environ.get("DATADOME_WHISPER_URL", "").strip()
+
+
 def get_config_browser_wait_timeout() -> int:
     return int(os.environ.get("BROWSER_WAIT_TIMEOUT", "1"))
 
@@ -1948,7 +1958,57 @@ def _finalize_new_driver(
         raise
 
 
+# Launch-failure signatures that mean the browser process itself never came
+# up (crashed or starved under host load before the devtools handshake). These
+# are transient in production as well as CI - unlike configuration errors
+# (version mismatch, missing binary), which carry different messages and would
+# fail identically on every attempt.
+_TRANSIENT_LAUNCH_PATTERNS = (
+    "cannot connect to chrome",
+    "chrome not reachable",
+    "did not become ready within",
+)
+
+
+def _is_transient_launch_failure(exc: Exception) -> bool:
+    message = str(exc).lower()
+    return any(pattern in message for pattern in _TRANSIENT_LAUNCH_PATTERNS)
+
+
 def get_webdriver(
+    proxy: dict[str, Any] | None = None,
+    stealth_mode: str | bool | None = None,
+    logging_prefs: dict[str, str] | None = None,
+    for_session: bool = False,
+) -> WebDriver | BrowserContext:
+    """Launch a browser, retrying once when the process fails to come up.
+
+    A Chrome process dying or starving before the devtools handshake is a
+    transient host-load condition (memory pressure, CPU contention), not a
+    configuration problem - surfacing it to the API caller as a hard 500
+    makes one-off requests fail even though an immediate retry almost always
+    succeeds. Deterministic launch errors (bad binary, version mismatch,
+    invalid proxy) do not match the transient patterns and propagate on the
+    first attempt.
+    """
+    try:
+        return _get_webdriver_once(
+            proxy=proxy, stealth_mode=stealth_mode, logging_prefs=logging_prefs, for_session=for_session
+        )
+    except Exception as exc:
+        if not _is_transient_launch_failure(exc):
+            raise
+        logger.warning(
+            "Browser launch failed transiently (%s) - retrying once.",
+            str(exc).splitlines()[0][:120],
+        )
+        time.sleep(2)
+        return _get_webdriver_once(
+            proxy=proxy, stealth_mode=stealth_mode, logging_prefs=logging_prefs, for_session=for_session
+        )
+
+
+def _get_webdriver_once(
     proxy: dict[str, Any] | None = None,
     stealth_mode: str | bool | None = None,
     logging_prefs: dict[str, str] | None = None,
