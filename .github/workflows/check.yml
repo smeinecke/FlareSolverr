@@ -152,6 +152,14 @@ jobs:
                 - "127.0.0.1:8888:8888"
               networks:
                 - test-network
+            proxy-http-2:
+              build:
+                context: .github/docker/tinyproxy
+                dockerfile: Dockerfile
+              ports:
+                - "127.0.0.1:8889:8888"
+              networks:
+                - test-network
             proxy-socks:
               image: serjs/go-socks5-proxy:latest
               environment:
@@ -186,6 +194,7 @@ jobs:
         run: |
           for i in {1..90}; do
             if curl -fsS --proxy http://127.0.0.1:8888 https://example.com >/dev/null && \
+               curl -fsS --proxy http://127.0.0.1:8889 https://example.com >/dev/null && \
                curl -fsS --socks5-hostname 127.0.0.1:1080 https://example.com >/dev/null; then
               echo "Proxies are ready"
               exit 0
@@ -202,7 +211,7 @@ jobs:
           PROXY_HTTP_URL: http://proxy-http:8888
           PROXY_SOCKS_URL: socks5://proxy-socks:1080
         run: |
-          uv run pytest -m integration tests/integration/test_api.py -k "proxy_http_param or proxy_http_param_with_credentials or proxy_socks_param" -vv
+          uv run pytest -m "integration and proxy" tests/integration/test_api.py -vv
 
       - name: Dump FlareSolverr logs on failure
         if: failure()
@@ -604,7 +613,7 @@ jobs:
           if [[ "${{ matrix.backend }}" == "undetected_chromedriver" || "${{ matrix.backend }}" == "custom_chromium" ]]; then
             test_files+=(tests/integration/test_action_downloads_integration.py)
           fi
-          uv run pytest "${test_files[@]}" -vv -m "integration and not external" -k "not proxy"
+          uv run pytest "${test_files[@]}" -vv -m "integration and not external and not proxy"
 
       - name: Upload diagnostics
         if: always()
@@ -731,7 +740,7 @@ jobs:
             tests/integration/test_js_injection_integration.py \
             tests/integration/test_sites.py \
             tests/integration/test_bot_challenge.py \
-            -vv -m "integration and external" -k "not proxy"
+            -vv -m "integration and external"
 
       - name: Upload diagnostics
         if: always()

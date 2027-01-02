@@ -112,6 +112,7 @@ addopts = "-m 'not integration'"
 markers = [
     "integration: tests that require browser/network/external dependencies",
     "external: tests that drive browser traffic to non-local origins (excluded from the self-hosted runner to protect its IP reputation)",
+    "proxy: tests that require the docker-compose proxy fixtures (tinyproxy/socks), run by the Docker+Proxies CI job",
 ]
 
 [tool.vulture]

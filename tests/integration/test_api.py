@@ -1002,6 +1002,7 @@ class TestFlareSolverr(unittest.TestCase):
             f"Expected Chrome or Firefox UA, got: {solution.userAgent}",
         )
 
+    @pytest.mark.proxy
     def test_v1_endpoint_request_get_proxy_http_param(self):
         if not _proxy_reachable(self.proxy_http_check_url):
             self.skipTest(f"Proxy not reachable: {self.proxy_http_check_url}")
@@ -1039,6 +1040,7 @@ class TestFlareSolverr(unittest.TestCase):
         )
         self._assert_request_routed_through_proxy(self.proxy_http_container, lines_before, hostname)
 
+    @pytest.mark.proxy
     def test_v1_endpoint_request_get_proxy_http_param_with_credentials(self):
         if not _proxy_reachable(self.proxy_http_check_url):
             self.skipTest(f"Proxy not reachable: {self.proxy_http_check_url}")
@@ -1079,6 +1081,7 @@ class TestFlareSolverr(unittest.TestCase):
         )
         self._assert_request_routed_through_proxy(self.proxy_http_container, lines_before, hostname)
 
+    @pytest.mark.proxy
     def test_v1_endpoint_request_get_proxy_socks_param(self):
         if not _proxy_reachable(self.proxy_socks_check_url):
             self.skipTest(f"Proxy not reachable: {self.proxy_socks_check_url}")
@@ -1112,7 +1115,6 @@ class TestFlareSolverr(unittest.TestCase):
             f"Expected Chrome or Firefox UA, got: {solution.userAgent}",
         )
 
-    @pytest.mark.external
     def test_v1_endpoint_request_get_proxy_wrong_param(self):
         res = self._request("POST", "/v1", {"cmd": "request.get", "url": self.google_url, "proxy": {"url": "http://127.0.0.1:43210"}}, status=500)
         self.assertEqual(res.status_code, 500)
@@ -1370,6 +1372,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertEqual("Session created successfully.", body.message)
         self.assertEqual(body.session, _fs_sid("test_create_session"))
 
+    @pytest.mark.proxy
     def test_v1_endpoint_sessions_create_proxy_http_param(self):
         if not _proxy_reachable(self.proxy_http_check_url):
             self.skipTest(f"Proxy not reachable: {self.proxy_http_check_url}")
@@ -1752,6 +1755,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertGreater(len(body.solution.screenshot), 100)
         self.assertIn(self.google_url, body.solution.url)
 
+    @pytest.mark.proxy
     def test_v1_endpoint_session_dynamic_proxy_switch(self):
         """Dynamic proxy switching and clearing on a reused session."""
         if not _proxy_reachable(self.proxy_http_check_url):
