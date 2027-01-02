@@ -15,7 +15,7 @@ from flaresolverr import utils
 from flaresolverr.dtos import STATUS_OK, V1ResponseBase
 from flaresolverr.flaresolverr import app
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.external]
 
 
 def _response_json(res: Any) -> dict[str, Any]:

@@ -299,6 +299,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIsInstance(body.sessions, list)
         self.assertIsInstance(body.config, dict)
 
+    @pytest.mark.external
     def test_v1_endpoint_wrong_cmd(self):
         res = self._request("POST", "/v1", {"cmd": "request.bad", "url": self.google_url}, status=500)
         self.assertEqual(res.status_code, 500)
@@ -310,6 +311,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertGreaterEqual(body.endTimestamp, body.startTimestamp)
         self.assertEqual(utils.get_flaresolverr_version(), body.version)
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_no_cloudflare(self):
         res = self._request("POST", "/v1", {"cmd": "request.get", "url": self.google_url})
         self.assertEqual(res.status_code, 200)
@@ -332,6 +334,7 @@ class TestFlareSolverr(unittest.TestCase):
             f"Expected Chrome or Firefox UA, got: {solution.userAgent}",
         )
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_are_you_a_bot_reports_result(self):
         _skip_unless_custom_chromium(self)
         if os.environ.get("GITHUB_ACTIONS"):
@@ -367,6 +370,7 @@ class TestFlareSolverr(unittest.TestCase):
             f"Expected Chrome or Firefox UA, got: {solution.userAgent}",
         )
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_are_you_a_bot_interactions_page_content(self):
         backend = os.environ.get("DRIVER_BACKEND", "undetected_chromedriver").strip().lower()
         if backend != "custom_chromium":
@@ -418,6 +422,7 @@ class TestFlareSolverr(unittest.TestCase):
             f"Expected Chrome or Firefox UA, got: {solution.userAgent}",
         )
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_disable_resources(self):
         res = self._request("POST", "/v1", {"cmd": "request.get", "url": self.google_url, "disableMedia": True})
         self.assertEqual(res.status_code, 200)
@@ -440,6 +445,7 @@ class TestFlareSolverr(unittest.TestCase):
             f"Expected Chrome or Firefox UA, got: {solution.userAgent}",
         )
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_cloudflare_js_1(self):
         _skip_unless_custom_chromium(self)
         _skip_unless_cloudflare_fixture(self)
@@ -472,6 +478,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIsNotNone(cf_cookie, "Cloudflare cookie not found")
         self.assertGreater(len(cf_cookie["value"]), 30)
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_cloudflare_js_2(self):
         _skip_unless_custom_chromium(self)
         res = self._request("POST", "/v1", {"cmd": "request.get", "url": self.cloudflare_url_2, "maxTimeout": 40000}, timeout=60)
@@ -510,6 +517,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIsNotNone(cf_cookie, "Cloudflare cookie not found")
         self.assertGreater(len(cf_cookie["value"]), 30)
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_ddos_guard_js(self):
         _skip_unless_custom_chromium(self)
         res = self._request("POST", "/v1", {"cmd": "request.get", "url": self.ddos_guard_url})
@@ -537,6 +545,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIsNotNone(cf_cookie, "DDOS-Guard cookie not found")
         self.assertGreater(len(cf_cookie["value"]), 10)
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_powblock(self):
         # MangaDex's edge redirects to a POWBlock proof-of-work page at
         # /edge/challenge. Whether a request is actually challenged depends
@@ -565,6 +574,7 @@ class TestFlareSolverr(unittest.TestCase):
             f"Expected Chrome or Firefox UA, got: {solution.userAgent}",
         )
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_scrapingcourse_cf_challenge(self):
         _skip_unless_custom_chromium(self)
         res = self._request("POST", "/v1", {"cmd": "request.get", "url": self.scrapingcourse_cf_url, "maxTimeout": 120000}, timeout=190)
@@ -596,6 +606,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIsNotNone(cf_cookie, "Cloudflare cookie not found")
         self.assertGreater(len(cf_cookie["value"]), 30)
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_turnstile_challenge(self):
         _skip_unless_custom_chromium(self)
         res = self._request(
@@ -652,6 +663,7 @@ class TestFlareSolverr(unittest.TestCase):
         # Turnstile token was solved by FlareSolverr before form submission
         self.assertTrue(solution.turnstile_token, "Turnstile token should be present after captcha solve")
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_turnstile_workers(self):
         _skip_unless_custom_chromium(self)
         # Create a session so we can evaluate JS on the loaded page and read
@@ -864,6 +876,7 @@ class TestFlareSolverr(unittest.TestCase):
         finally:
             self._request("POST", "/v1", {"cmd": "sessions.destroy", "session": session_id})
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_csrf_login(self):
         res = self._request(
             "POST",
@@ -927,6 +940,7 @@ class TestFlareSolverr(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_cookies_param(self):
         res = self._request(
             "POST",
@@ -965,6 +979,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIsNotNone(user_cookie2, "User cookie 2 not found")
         self.assertEqual("testvalue2", user_cookie2["value"])
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_returnOnlyCookies_param(self):
         res = self._request("POST", "/v1", {"cmd": "request.get", "url": self.google_url, "returnOnlyCookies": True})
         self.assertEqual(res.status_code, 200)
@@ -1097,6 +1112,7 @@ class TestFlareSolverr(unittest.TestCase):
             f"Expected Chrome or Firefox UA, got: {solution.userAgent}",
         )
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_proxy_wrong_param(self):
         res = self._request("POST", "/v1", {"cmd": "request.get", "url": self.google_url, "proxy": {"url": "http://127.0.0.1:43210"}}, status=500)
         self.assertEqual(res.status_code, 500)
@@ -1108,6 +1124,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertGreaterEqual(body.endTimestamp, body.startTimestamp)
         self.assertEqual(utils.get_flaresolverr_version(), body.version)
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_fail_timeout(self):
         res = self._request("POST", "/v1", {"cmd": "request.get", "url": self.google_url, "maxTimeout": 10}, status=500)
         self.assertEqual(res.status_code, 500)
@@ -1131,6 +1148,7 @@ class TestFlareSolverr(unittest.TestCase):
             f"Expected one of {dns_failures} in message, got: {body.message}",
         )
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_deprecated_param(self):
         res = self._request("POST", "/v1", {"cmd": "request.get", "url": self.google_url, "userAgent": "Test User-Agent"})
         self.assertEqual(res.status_code, 200)
@@ -1167,6 +1185,7 @@ class TestFlareSolverr(unittest.TestCase):
             f"Expected Chrome or Firefox UA, got: {solution.userAgent}",
         )
 
+    @pytest.mark.external
     def test_v1_endpoint_request_post_cloudflare(self):
         _skip_unless_custom_chromium(self)
         _skip_unless_cloudflare_fixture(self)
@@ -1253,6 +1272,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIsNotNone(cf_cookie, "Cloudflare cookie not found")
         self.assertGreater(len(cf_cookie["value"]), 30)
 
+    @pytest.mark.external
     def test_v1_endpoint_request_post_fail_no_post_data(self):
         res = self._request("POST", "/v1", {"cmd": "request.post", "url": self.google_url}, status=500)
         self.assertEqual(res.status_code, 500)
@@ -1261,6 +1281,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertEqual(STATUS_ERROR, body.status)
         self.assertIn("Request parameter 'postData' or 'postDataRaw' is mandatory in 'request.post' command", body.message)
 
+    @pytest.mark.external
     def test_v1_endpoint_request_post_deprecated_param(self):
         res = self._request(
             "POST", "/v1", {"cmd": "request.post", "url": self.google_url, "postData": "param1=value1&param2=value2", "userAgent": "Test User-Agent"}
@@ -1303,6 +1324,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIn('"Content-Type":', solution.response)
         self.assertIn('"application/json"', solution.response)
 
+    @pytest.mark.external
     def test_v1_endpoint_request_post_raw_fail_no_body(self):
         res = self._request("POST", "/v1", {"cmd": "request.post", "url": self.google_url}, status=500)
         self.assertEqual(res.status_code, 500)
@@ -1311,6 +1333,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertEqual(STATUS_ERROR, body.status)
         self.assertIn("Request parameter 'postData' or 'postDataRaw' is mandatory in 'request.post' command", body.message)
 
+    @pytest.mark.external
     def test_v1_endpoint_request_post_raw_fail_both_bodies(self):
         res = self._request(
             "POST",
@@ -1386,6 +1409,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertEqual(STATUS_ERROR, body.status)
         self.assertEqual("Error: The session doesn't exist.", body.message)
 
+    @pytest.mark.external
     def test_v1_endpoint_request_get_with_session(self):
         self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_request_sessions")})
         res = self._request("POST", "/v1", {"cmd": "request.get", "session": _fs_sid("test_request_sessions"), "url": self.google_url})
@@ -1433,6 +1457,7 @@ class TestFlareSolverr(unittest.TestCase):
 
     # ---- Session interaction commands ----
 
+    @pytest.mark.external
     def test_v1_endpoint_sessions_get(self):
         """sessions.get returns current URL, title, cookies, response, userAgent."""
         self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_get_session")})
@@ -1463,6 +1488,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertEqual(STATUS_ERROR, body.status)
         self.assertEqual("Error: The session doesn't exist.", body.message)
 
+    @pytest.mark.external
     def test_v1_endpoint_sessions_eval(self):
         """sessions.eval executes JS and returns the result."""
         self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_eval_session")})
@@ -1499,6 +1525,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertEqual(STATUS_ERROR, body.status)
         self.assertIn("'script' is mandatory", body.message)
 
+    @pytest.mark.external
     def test_v1_endpoint_sessions_network(self):
         """sessions.network returns performance log entries when supported."""
         self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_network_session")})
@@ -1709,6 +1736,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertEqual(STATUS_OK, body.status)
         self.assertIn("Wikipedia", body.solution.evalResult)
 
+    @pytest.mark.external
     def test_v1_endpoint_sessions_screenshot(self):
         """sessions.screenshot returns a base64 PNG."""
         self._request("POST", "/v1", {"cmd": "sessions.create", "session": _fs_sid("test_screenshot_session")})

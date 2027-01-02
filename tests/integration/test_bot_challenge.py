@@ -30,7 +30,7 @@ except ImportError:
     STATUS_OK = "ok"
     utils = type("utils", (), {"get_flaresolverr_version": lambda: "test"})()
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.external]
 
 
 def _skip_unless_custom_chromium(test_case: unittest.TestCase) -> None:

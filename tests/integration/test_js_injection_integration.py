@@ -262,6 +262,7 @@ class TestJsInjection(unittest.TestCase):
         # evalResult should be 43 (42 + 1)
         self.assertEqual(body.solution.evalResult, 43)
 
+    @pytest.mark.external
     def test_js_injection_does_not_break_on_challenge_pages(self):
         """scriptInject should not interfere with normal challenge resolution."""
         if not self._is_js_injection_enabled():

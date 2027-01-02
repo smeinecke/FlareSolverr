@@ -111,6 +111,7 @@ python_functions = ["test_*"]
 addopts = "-m 'not integration'"
 markers = [
     "integration: tests that require browser/network/external dependencies",
+    "external: tests that drive browser traffic to non-local origins (excluded from the self-hosted runner to protect its IP reputation)",
 ]
 
 [tool.vulture]
