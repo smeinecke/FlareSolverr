@@ -1992,9 +1992,7 @@ def get_webdriver(
     first attempt.
     """
     try:
-        return _get_webdriver_once(
-            proxy=proxy, stealth_mode=stealth_mode, logging_prefs=logging_prefs, for_session=for_session
-        )
+        return _get_webdriver_once(proxy=proxy, stealth_mode=stealth_mode, logging_prefs=logging_prefs, for_session=for_session)
     except Exception as exc:
         if not _is_transient_launch_failure(exc):
             raise
@@ -2003,9 +2001,7 @@ def get_webdriver(
             str(exc).splitlines()[0][:120],
         )
         time.sleep(2)
-        return _get_webdriver_once(
-            proxy=proxy, stealth_mode=stealth_mode, logging_prefs=logging_prefs, for_session=for_session
-        )
+        return _get_webdriver_once(proxy=proxy, stealth_mode=stealth_mode, logging_prefs=logging_prefs, for_session=for_session)
 
 
 def _get_webdriver_once(
