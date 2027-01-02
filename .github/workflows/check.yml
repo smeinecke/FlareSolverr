@@ -260,7 +260,12 @@ jobs:
         if: matrix.backend == 'playwright'
         run: |
           uv pip install --no-cache-dir 'playwright>=1.50'
-          uv run playwright install --with-deps chromium
+          # --with-deps hard-fails on distributions playwright does not know
+          # (the self-hosted runner runs a very new Debian). It is still the
+          # right thing where supported - the runner is not guaranteed to carry
+          # the browser system libraries the GitHub images ship - so fall back
+          # to the plain install instead of failing the job.
+          uv run playwright install --with-deps chromium || uv run playwright install chromium
 
       - name: Cache Camoufox browser
         if: matrix.backend == 'camoufox'
@@ -482,7 +487,12 @@ jobs:
         if: matrix.backend == 'playwright'
         run: |
           uv pip install --no-cache-dir 'playwright>=1.50'
-          uv run playwright install --with-deps chromium
+          # --with-deps hard-fails on distributions playwright does not know
+          # (the self-hosted runner runs a very new Debian). It is still the
+          # right thing where supported - the runner is not guaranteed to carry
+          # the browser system libraries the GitHub images ship - so fall back
+          # to the plain install instead of failing the job.
+          uv run playwright install --with-deps chromium || uv run playwright install chromium
 
       - name: Cache Camoufox browser
         if: matrix.backend == 'camoufox'
