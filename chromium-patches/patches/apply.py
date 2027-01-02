@@ -40,6 +40,7 @@ PATCH_IDS = [
     "screen-geometry",  # Patch 20: screen geometry coherence (issue #200)
     "fingerprint-noise",  # Patch 21: deterministic seeded readback noise (issue #204)
     "google-brand",  # Patch 23: emit branded Google Chrome userAgentData/sec-ch-ua brand entry
+    "gpu-identity",  # Patch 24: SwiftShader presents NVIDIA RTX 3060 PCI identity
 ]
 
 
@@ -871,6 +872,148 @@ class PatchApplier:
         self._patch_net_timing()
         self._patch_screen_geometry()
         self._patch_fingerprint_noise()
+        self._patch_gpu_identity()
+
+    def _patch_gpu_identity(self) -> None:
+        # ──────────────────────────────────────────────────────────────────────────
+        # Patch 24: give SwiftShader a real GPU's PCI identity at the Vulkan layer.
+        #
+        # Motivation (GPU_FINGERPRINTING.md): Cloudflare's production challenge
+        # sensor calls navigator.gpu.requestAdapter() (verified live - the call
+        # comes from the canonical /cdn-cgi/challenge-platform page context,
+        # i.e. one implementation on every CF site; Iphey, CreepJS,
+        # FingerprintJS Pro and the Vastel sites do the same or deeper). The
+        # adapter we expose reports info.vendor "google" /
+        # info.architecture "swiftshader", and the WebGL unmasked renderer is
+        # "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)
+        # (0x0000C0DE)), SwiftShader driver)" - a triple hit on CF's documented
+        # software-renderer blocklist.
+        #
+        # Every one of those values descends from the PCI identity constants in
+        # third_party/swiftshader/src/Vulkan/VkConfig.hpp plus the device/driver
+        # property fills in VkPhysicalDevice.cpp. ANGLE composes GL_RENDERER
+        # from them (vendor name, "Vulkan <apiVersion> (<deviceName>
+        # (0x<deviceID>))" description, "<driverName>-<driverVersion>" suffix,
+        # NVIDIA-specific version bit unpacking) and Dawn resolves
+        # GPUAdapterInfo from the same vendorID/deviceID pair via
+        # dawn/gpu_info.json (0x10DE/0x25xx -> vendor "nvidia", arch "Ampere").
+        # Patching the source values once therefore produces genuinely coherent
+        # WebGL + WebGPU identities in every context (page, iframe, worker) -
+        # no JS surface is touched, so nothing is introspectable.
+        #
+        # The profile is a real-captured NVIDIA/RTX-3060-on-Linux identity
+        # (Chrome gpu dump reference: "ANGLE (NVIDIA, Vulkan 1.3.260 (NVIDIA
+        # NVIDIA GeForce RTX 3060 Laptop GPU (0x00002520)), NVIDIA-545.29.6.0)").
+        # 0x2503 is the desktop RTX 3060 (GA106); Dawn masks deviceID with
+        # 0xFFFFFF00 -> 0x2500 -> architecture "Ampere".
+        #
+        # Dawn classifies adapters as fallback/SwiftShader purely by
+        # IsGoogleSwiftshader(vendorID, deviceID), and mAdapterType::CPU comes
+        # from VK_PHYSICAL_DEVICE_TYPE_CPU - both corrected here so the adapter
+        # reads as an ordinary discrete GPU through Chrome's own machinery.
+        # ──────────────────────────────────────────────────────────────────────────
+        print("Patch 24: SwiftShader -> NVIDIA RTX 3060 identity (Vulkan layer)")
+
+        vk_config = "third_party/swiftshader/src/Vulkan/VkConfig.hpp"
+
+        self.patch(
+            vk_config,
+            '#define SWIFTSHADER_DEVICE_NAME "SwiftShader Device"',
+            '#define SWIFTSHADER_DEVICE_NAME "NVIDIA GeForce RTX 3060"',
+            "SwiftShader device name -> NVIDIA RTX 3060",
+        )
+
+        # deviceUUID/driverUUID (VkPhysicalDeviceIDProperties) - never a
+        # self-identifying ASCII blob.
+        self.patch(
+            vk_config,
+            '#define SWIFTSHADER_UUID "SwiftShaderUUID"',
+            '#define SWIFTSHADER_UUID "\\x96\\x2a\\x4f\\x1b\\x8e\\x3c\\x4d\\xa2'
+            '\\x9f\\x71\\x5c\\xd8\\x0e\\x6b\\x2f\\x49"',
+            "SwiftShader pipeline cache UUID -> opaque bytes",
+        )
+
+        # NVIDIA reports Vulkan 1.3.x patch versions (real capture: 1.3.260).
+        # VK_API_VERSION_1_3 encodes 1.3.0, which mismatches a mid-cycle
+        # driver; advertise the captured value instead.
+        self.patch(
+            vk_config,
+            "constexpr uint32_t API_VERSION = VK_API_VERSION_1_3;",
+            "constexpr uint32_t API_VERSION = VK_MAKE_API_VERSION(0, 1, 3, 260);",
+            "Vulkan apiVersion 1.3.0 -> 1.3.260 (real NVIDIA capture)",
+        )
+
+        # NVIDIA encodes driverVersion as major<<22 | minor<<14 |
+        # subminor<<6 | patch (ANGLE's ANGLE_VK_VERSION_*_NVIDIA macros decode
+        # it into e.g. "545.29.6.0"). 545.29.06 is a real, attested Linux
+        # driver version from the capture above.
+        self.patch(
+            vk_config,
+            "constexpr uint32_t DRIVER_VERSION = VK_MAKE_VERSION(MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION);",
+            "constexpr uint32_t DRIVER_VERSION = ((545u << 22) | (29u << 14) | (6u << 6) | 0u);  // NVIDIA-packed 545.29.6.0",
+            "driverVersion -> NVIDIA-encoded 545.29.6.0",
+        )
+
+        self.patch(
+            vk_config,
+            "constexpr uint32_t VENDOR_ID = 0x1AE0;",
+            "constexpr uint32_t VENDOR_ID = 0x10DE;  // NVIDIA",
+            "Vulkan vendorID 0x1AE0 (Google) -> 0x10DE (NVIDIA)",
+        )
+
+        self.patch(
+            vk_config,
+            "constexpr uint32_t DEVICE_ID = 0xC0DE;",
+            "constexpr uint32_t DEVICE_ID = 0x2503;  // RTX 3060 (GA106)",
+            "Vulkan deviceID 0xC0DE -> 0x2503 (RTX 3060)",
+        )
+
+        vk_phys = "third_party/swiftshader/src/Vulkan/VkPhysicalDevice.cpp"
+
+        # VK_PHYSICAL_DEVICE_TYPE_CPU is itself a fingerprint and feeds Dawn's
+        # wgpu::AdapterType::CPU - a discrete GPU is the coherent claim.
+        # NB: SwiftShader sources are tab-indented.
+        self.patch(
+            vk_phys,
+            "\t\t\tVK_PHYSICAL_DEVICE_TYPE_CPU,  // deviceType",
+            "\t\t\tVK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,  // deviceType",
+            "Vulkan deviceType CPU -> discrete GPU",
+        )
+
+        # The Reactor backend suffix " (Subzero)" leaks the JIT backend into
+        # every renderer string downstream.
+        self.patch(
+            vk_phys,
+            (
+                "\t\tsnprintf(properties.deviceName, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE,\n"
+                '\t\t         "%s (%s)", SWIFTSHADER_DEVICE_NAME, rr::Caps::backendName().c_str());'
+            ),
+            (
+                "\t\tsnprintf(properties.deviceName, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE,\n"
+                '\t\t         "%s", SWIFTSHADER_DEVICE_NAME);'
+            ),
+            "drop '(Subzero)' Reactor backend suffix from deviceName",
+        )
+
+        # VK_KHR_driver_properties / Vulkan-1.2 core driver identity: ANGLE's
+        # "<driverName>-<version>" renderer suffix and Dawn's driver
+        # description both read these fields.
+        self.patch(
+            vk_phys,
+            (
+                "\tproperties->driverID = VK_DRIVER_ID_GOOGLE_SWIFTSHADER_KHR;\n"
+                '\tstrcpy(properties->driverName, "SwiftShader driver");\n'
+                '\tstrcpy(properties->driverInfo, "");\n'
+                "\tproperties->conformanceVersion = { 1, 3, 3, 1 };"
+            ),
+            (
+                "\tproperties->driverID = VK_DRIVER_ID_NVIDIA_PROPRIETARY_KHR;\n"
+                '\tstrcpy(properties->driverName, "NVIDIA");\n'
+                '\tstrcpy(properties->driverInfo, "545.29.06");\n'
+                "\tproperties->conformanceVersion = { 1, 3, 7, 1 };"
+            ),
+            "Vulkan driver identity -> NVIDIA proprietary 545.29.06",
+        )
 
     def _patch_input_timing(self) -> None:
         # ------------------------------------------------------------------

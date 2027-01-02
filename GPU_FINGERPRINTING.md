@@ -57,11 +57,26 @@ webgpu.adapter ok
 
 **Cloudflare's production sensor calls `navigator.gpu.requestAdapter()` once
 and reads nothing else observable.** No WebGL touch, no shader compilation, no
-canvas sampling, no device request. On this challenge path the GPU check is a
-presence/shape probe: does this desktop-UA browser resolve an adapter, how
-fast, does it reject. (Caveat: our clean browser passes quickly; deeper
-measurement may engage only under elevated suspicion - the method exists to
-re-run against a burned IP or a heavier challenge site.)
+canvas sampling, no device request. Context-tagged events attribute the call to
+the **top-page context** (`page:https://www.scrapingcourse.com/...`) - i.e. it
+lives in Cloudflare's canonical `/cdn-cgi/challenge-platform/` orchestration
+code, the same implementation served on every CF-protected site. It is not
+site-injected, and it is not run inside a Turnstile iframe or worker on this
+path - one patch covers all of Cloudflare.
+
+Prevalence beyond Cloudflare (July 2026 sweep, liarjs.dev): WebGPU probing is
+routine across the ecosystem - Iphey and FingerprintJS Pro read `adapter.limits`
+item-by-item (~71 fields) plus `adapter.info`; CreepJS hashes adapter info
+cross-context; BrowserScan, the Vastel family and BotRefund's
+software-adapter check all look for SwiftShader/llvmpipe markers. The string
+tell therefore isn't a one-vendor problem - it is the current industry-standard
+GPU signal.
+
+On this challenge path the check is a presence/shape probe: does this
+desktop-UA browser resolve an adapter, how fast, does it reject. Caveat: our
+clean browser passes quickly; deeper measurement (limits reads, compute
+shaders) may engage only under elevated suspicion - the probe harness exists to
+re-run against a flagged IP or a heavier fixture.
 
 ### What the custom build currently leaks
 
@@ -221,14 +236,57 @@ letting Chrome's genuine lookup machinery do the describing.
 
 ## Patch implementation notes
 
-- Patch site: `third_party/swiftshader/src/Vulkan/VkPhysicalDevice.cpp` in the
-  Chromium tree (vendored SwiftShader serves both SwANGLE WebGL and the Dawn
-  WebGPU fallback in headless builds).
-- The renderer-description composition lives in ANGLE
-  (`third_party/angle/.../vk_renderer.cpp` `RendererVk::getRendererDescription`)
-  and Dawn's adapter-info population
-  (`third_party/dawn/src/dawn/native/vulkan/`) - patch only if the root fix
-  leaves incoherent formatting.
-- New patch should register a PATCH_ID in `chromium-patches/patches/apply.py`
-  and manifest-gate any runtime behavior keyed on it, same convention as the
-  existing patch family.
+Implemented as **Patch 24 (`gpu-identity`)** in
+`chromium-patches/patches/apply.py` - 9 verified replacements, all dry-run
+matched against the actual build tree (`runner:/data/chromium/src`,
+Chromium 160). Note the SwiftShader sources are **tab-indented** - patch
+strings must match tabs, not spaces.
+
+What it changes, all in `third_party/swiftshader/src/Vulkan/`:
+
+`VkConfig.hpp`:
+- `SWIFTSHADER_DEVICE_NAME` -> `"NVIDIA GeForce RTX 3060"`
+- `SWIFTSHADER_UUID` -> opaque binary bytes (was the literal ASCII
+  `"SwiftShaderUUID"`, readable via `VkPhysicalDeviceIDProperties`)
+- `API_VERSION` -> `VK_MAKE_API_VERSION(0, 1, 3, 260)` (real NVIDIA capture:
+  "Vulkan 1.3.260")
+- `DRIVER_VERSION` -> NVIDIA bit-packed `(545<<22)|(29<<14)|(6<<6)|0` -
+  ANGLE decodes vendor-specific fields with `ANGLE_VK_VERSION_*_NVIDIA`
+  macros, so the encoding MUST match the claimed vendor or the decoded
+  version string is garbage
+- `VENDOR_ID` -> `0x10DE` (NVIDIA), `DEVICE_ID` -> `0x2503` (RTX 3060 GA106;
+  Dawn masks to `0x2500` -> `gpu_info.json` -> architecture "Ampere")
+
+`VkPhysicalDevice.cpp`:
+- `deviceType`: `VK_PHYSICAL_DEVICE_TYPE_CPU` -> `_DISCRETE_GPU` (feeds
+  Dawn's `wgpu::AdapterType::CPU` classification)
+- `deviceName`: drops the `" (Subzero)"` Reactor JIT suffix
+- `getDriverProperties`: `driverID` -> `VK_DRIVER_ID_NVIDIA_PROPRIETARY_KHR`,
+  `driverName` -> `"NVIDIA"`, `driverInfo` -> `"545.29.06"`,
+  `conformanceVersion` -> `{1,3,7,1}` - this struct is the source of the
+  literal "SwiftShader driver" tail in the ANGLE renderer string and feeds
+  `mDriverDescription` in Dawn
+
+Resulting surfaces (predicted; verify with the probe harness post-build):
+- WebGL `UNMASKED_RENDERER_WEBGL`:
+  `ANGLE (NVIDIA, Vulkan 1.3.260 (NVIDIA NVIDIA GeForce RTX 3060 (0x00002503)), NVIDIA-545.29.6.0)`
+  - the doubled "NVIDIA NVIDIA" is the REAL quirk: ANGLE prepends the vendor
+  name when vendorID is NVIDIA even though deviceName already contains it
+- `adapter.info`: `vendor: "nvidia"`, `architecture: "ampere"`,
+  `AdapterType::DiscreteGPU` internally, no longer classified as Dawn's
+  fallback adapter (`IsGoogleSwiftshader` keys on vendorID+deviceID)
+- `GPUInfo::UsesSwiftShader()` (string match on `gl_renderer`) goes false -
+  Chrome's own blocklist/safety paths treat the stack as hardware
+
+Deliberately NOT patched (deferred, see "Patch tiers"):
+- `VkPhysicalDeviceLimits`/`MAX_*` constants: WebGPU `adapter.limits` are
+  Dawn-normalized to its own defaults already (observed 256/8192 match real
+  Chrome); WebGL numeric params pass through ANGLE caps - compare against a
+  real-GPU capture before touching
+- Dawn's feature set (21 entries incl. mobile-only `texture-compression-etc2`/
+  `astc`): needs `PhysicalDeviceVk::InitializeSupportedFeaturesImpl` pruning -
+  the "supports everything" shape stays incoherent for now
+- memory heaps / queue families / extension list: not web-visible
+
+The `gpu-identity` PATCH_ID is registered in `PATCH_IDS` for manifest
+gating, same convention as the rest of the patch family.
