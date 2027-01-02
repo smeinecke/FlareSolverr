@@ -11,6 +11,32 @@ on:
   workflow_dispatch:
 
 jobs:
+  runner-select:
+    name: Select runner pool
+    runs-on: ubuntu-latest
+    outputs:
+      heavy: ${{ steps.pick.outputs.heavy }}
+    steps:
+      - name: Probe for an online self-hosted runner
+        id: pick
+        env:
+          # RUNNER_PROBE_PAT is optional: the runners API requires repository
+          # administration permission, which the default GITHUB_TOKEN does not
+          # have. Without the secret the probe simply fails and everything
+          # falls back to the hosted pool - CI is never blocked on detection.
+          GH_TOKEN: ${{ secrets.RUNNER_PROBE_PAT || github.token }}
+        run: |
+          pool="ubuntu-latest"
+          # pull_request events stay on the hosted pool unconditionally:
+          # integration jobs execute test/browser code, and fork PRs must
+          # never reach the self-hosted machine.
+          if [ "${{ github.event_name }}" != "pull_request" ] && \
+             gh api "repos/${{ github.repository }}/actions/runners" \
+               --jq '.runners[] | select(.status == "online") | .name' 2>/dev/null | grep -q .; then
+            pool="self-hosted"
+          fi
+          echo "heavy=$pool" | tee -a "$GITHUB_OUTPUT"
+
   docker-build:
     name: Build Docker Image
     runs-on: ubuntu-latest
@@ -80,7 +106,8 @@ jobs:
 
   integration:
     name: Integration Tests (Docker + Proxies)
-    runs-on: ubuntu-latest
+    needs: runner-select
+    runs-on: ${{ needs.runner-select.outputs.heavy }}
 
     steps:
       - name: Checkout code
@@ -288,8 +315,8 @@ jobs:
 
   experimental-stealth-flags:
     name: Experimental stealth flags (custom_chromium)
-    needs: backend-matrix
-    runs-on: ubuntu-latest
+    needs: [backend-matrix, runner-select]
+    runs-on: ${{ needs.runner-select.outputs.heavy }}
 
     steps:
       - name: Checkout code
@@ -416,8 +443,8 @@ jobs:
 
   full-integration-matrix:
     name: Full Integration Tests (${{ matrix.backend }})
-    needs: backend-matrix
-    runs-on: ubuntu-latest
+    needs: [backend-matrix, runner-select]
+    runs-on: ${{ needs.runner-select.outputs.heavy }}
     strategy:
       fail-fast: false
       matrix:
