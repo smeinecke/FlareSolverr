@@ -20,10 +20,10 @@ jobs:
       - name: Probe for an online self-hosted runner
         id: pick
         env:
-          # RUNNER_PROBE_PAT is optional: the runners API requires repository
-          # administration permission, which the default GITHUB_TOKEN does not
-          # have. Without the secret the probe simply fails and everything
-          # falls back to the hosted pool - CI is never blocked on detection.
+          # The runners API probe works with the default GITHUB_TOKEN in
+          # practice (verified in production). RUNNER_PROBE_PAT remains as an
+          # optional override if GitHub ever tightens that: in either case a
+          # failed probe fails closed to the hosted pool, never blocking CI.
           GH_TOKEN: ${{ secrets.RUNNER_PROBE_PAT || github.token }}
         run: |
           pool="ubuntu-latest"
