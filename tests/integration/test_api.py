@@ -1121,7 +1121,15 @@ class TestFlareSolverr(unittest.TestCase):
 
         body = V1ResponseBase(self._get_json(res))
         self.assertEqual(STATUS_ERROR, body.status)
-        self.assertIn("Error: Error solving the challenge. Proxy 127.0.0.1:43210 is not reachable", body.message)
+        # Either way the invariant is fail-closed with a clear error, never a
+        # silent direct fallback. Backends without the proxy-manager extension
+        # refuse proxied drivers at creation (WebRTC protection), before the
+        # reachability probe ever runs.
+        backend = os.environ.get("DRIVER_BACKEND", "undetected_chromedriver").strip().lower()
+        if backend in ("seleniumbase", "playwright", "camoufox"):
+            self.assertIn("does not support it", body.message)
+        else:
+            self.assertIn("Error: Error solving the challenge. Proxy 127.0.0.1:43210 is not reachable", body.message)
         self.assertGreater(body.startTimestamp, 10000)
         self.assertGreaterEqual(body.endTimestamp, body.startTimestamp)
         self.assertEqual(utils.get_flaresolverr_version(), body.version)
