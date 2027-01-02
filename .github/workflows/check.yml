@@ -260,7 +260,7 @@ jobs:
         if: matrix.backend == 'playwright'
         run: |
           uv pip install --no-cache-dir 'playwright>=1.50'
-          uv run playwright install chromium
+          uv run playwright install --with-deps chromium
 
       - name: Cache Camoufox browser
         if: matrix.backend == 'camoufox'
@@ -482,7 +482,7 @@ jobs:
         if: matrix.backend == 'playwright'
         run: |
           uv pip install --no-cache-dir 'playwright>=1.50'
-          uv run playwright install chromium
+          uv run playwright install --with-deps chromium
 
       - name: Cache Camoufox browser
         if: matrix.backend == 'camoufox'
@@ -512,7 +512,12 @@ jobs:
           uv pip install --no-cache-dir 'seleniumbase>=4.30'
 
       - name: Extract custom Chromium binary
-        if: matrix.backend == 'custom_chromium'
+        # custom_chromium always needs the pinned binary; on the self-hosted
+        # runner every backend does, because that machine has no system
+        # browser and the server startup smoke test fails closed without a
+        # resolvable chrome path. The hosted fallback keeps covering
+        # UC-with-system-chrome as before.
+        if: matrix.backend == 'custom_chromium' || needs.runner-select.outputs.heavy == 'self-hosted'
         run: |
           docker pull ghcr.io/${{ github.repository_owner }}/chromium-stealth:latest
           docker create --name stealth-extract ghcr.io/${{ github.repository_owner }}/chromium-stealth:latest
@@ -546,7 +551,7 @@ jobs:
           DRIVER_BACKEND: ${{ matrix.backend }}
           HEADLESS: "true"
           PORT: "8191"
-          CHROME_EXE_PATH: ${{ matrix.backend == 'custom_chromium' && '/tmp/chromium/chrome' || '' }}
+          CHROME_EXE_PATH: ${{ (matrix.backend == 'custom_chromium' || needs.runner-select.outputs.heavy == 'self-hosted') && '/tmp/chromium/chrome' || '' }}
           # Deterministic software rendering pin. --enable-unsafe-swiftshader
           # is intentionally NOT repeated here: production passes it itself
           # since #245, so the gate validates the real launch path.
@@ -575,7 +580,7 @@ jobs:
           FLARESOLVERR_URL: http://127.0.0.1:8191
           HTTPBIN_URL: http://127.0.0.1:8080
           DRIVER_BACKEND: ${{ matrix.backend }}
-          CHROME_EXE_PATH: ${{ matrix.backend == 'custom_chromium' && '/tmp/chromium/chrome' || '' }}
+          CHROME_EXE_PATH: ${{ (matrix.backend == 'custom_chromium' || needs.runner-select.outputs.heavy == 'self-hosted') && '/tmp/chromium/chrome' || '' }}
           CLOUDFLARE_FIXTURE_URL: ${{ secrets.CLOUDFLARE_FIXTURE_URL }}
         run: |
           test_files=(
